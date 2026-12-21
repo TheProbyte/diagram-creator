@@ -1,0 +1,8 @@
+node_modules/
+dist/
+.wrangler/
+.dev.vars
+public/maps/
+src/shared/generated/maps.json
+*.log
+.DS_Store
