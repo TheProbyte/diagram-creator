@@ -1,5 +1,6 @@
 // Geometry helpers: rotated polygons, accurate (SAT) overlap tests, bounds,
-// and inventory counting. Everything is in feet.
+// and inventory counting. Positions are map pixels; resource sizes are feet
+// and are converted with the room's pxPerFoot (`ppf`).
 
 import type { DiagramItem, ResourceDef, RestrictedZone } from './types';
 
@@ -85,7 +86,7 @@ function project(poly: Poly, ax: number, ay: number): [number, number] {
 }
 
 /** Separating Axis Theorem for convex polygons. Touching edges (within eps) do not count as overlapping. */
-export function polysOverlap(a: Poly, b: Poly, eps = 0.02): boolean {
+export function polysOverlap(a: Poly, b: Poly, eps = 0.25): boolean {
   for (const poly of [a, b]) {
     for (let i = 0; i < poly.length; i++) {
       const p1 = poly[i], p2 = poly[(i + 1) % poly.length];
@@ -132,7 +133,7 @@ export interface Piece {
   poly: Poly;
 }
 
-export function itemPieces(item: DiagramItem, lookup: ResourceLookup): Piece[] {
+export function itemPieces(item: DiagramItem, lookup: ResourceLookup, ppf: number): Piece[] {
   if (item.type !== 'resource') return [];
   const def = lookup(item.resourceId);
   if (!def) return [];
@@ -141,37 +142,37 @@ export function itemPieces(item: DiagramItem, lookup: ResourceLookup): Piece[] {
     for (const part of def.parts) {
       const r = lookup(part.resourceId);
       if (!r) continue;
-      const off = rotatePt(part.dx, part.dy, item.rotation);
+      const off = rotatePt(part.dx * ppf, part.dy * ppf, item.rotation);
       const x = item.x + off.x, y = item.y + off.y, rot = item.rotation + part.rotation;
-      out.push({ resource: r, x, y, rotation: rot, poly: shapePoly(r.shape, x, y, r.width, r.height, rot) });
+      out.push({ resource: r, x, y, rotation: rot, poly: shapePoly(r.shape, x, y, r.width * ppf, r.height * ppf, rot) });
     }
     return out;
   }
-  return [{ resource: def, x: item.x, y: item.y, rotation: item.rotation, poly: shapePoly(def.shape, item.x, item.y, def.width, def.height, item.rotation) }];
+  return [{ resource: def, x: item.x, y: item.y, rotation: item.rotation, poly: shapePoly(def.shape, item.x, item.y, def.width * ppf, def.height * ppf, item.rotation) }];
 }
 
 /** Local (unrotated) size of an item, used for selection frames and resize handles. */
-export function itemLocalSize(item: DiagramItem, lookup: ResourceLookup, measure: TextMeasure): { w: number; h: number } {
+export function itemLocalSize(item: DiagramItem, lookup: ResourceLookup, measure: TextMeasure, ppf: number): { w: number; h: number } {
   if (item.type === 'resource') {
     const def = lookup(item.resourceId);
-    if (!def) return { w: 1, h: 1 };
+    if (!def) return { w: ppf, h: ppf };
     if (def.parts?.length) {
       // local bounds of all parts (rotation 0)
-      const pieces = itemPieces({ ...item, x: 0, y: 0, rotation: 0 }, lookup);
+      const pieces = itemPieces({ ...item, x: 0, y: 0, rotation: 0 }, lookup, ppf);
       const b = polyAABB(pieces.map((p) => p.poly));
       return { w: Math.max(Math.abs(b.minX), Math.abs(b.maxX)) * 2, h: Math.max(Math.abs(b.minY), Math.abs(b.maxY)) * 2 };
     }
-    return { w: def.width, h: def.height };
+    return { w: def.width * ppf, h: def.height * ppf };
   }
   if (item.type === 'text') return measure(item);
   return { w: item.width, h: item.shape === 'line' ? Math.max(item.height, 0.01) : item.height };
 }
 
 /** Polygons that describe what the item visually covers. */
-export function itemPolys(item: DiagramItem, lookup: ResourceLookup, measure: TextMeasure): Poly[] {
+export function itemPolys(item: DiagramItem, lookup: ResourceLookup, measure: TextMeasure, ppf: number): Poly[] {
   if (item.type === 'resource') {
-    const p = itemPieces(item, lookup);
-    return p.length ? p.map((x) => x.poly) : [rectPoly(item.x, item.y, 1, 1, item.rotation)];
+    const p = itemPieces(item, lookup, ppf);
+    return p.length ? p.map((x) => x.poly) : [rectPoly(item.x, item.y, ppf, ppf, item.rotation)];
   }
   if (item.type === 'text') {
     const s = measure(item);
@@ -231,25 +232,28 @@ export function checkInventory(adding: string[], existing: DiagramItem[], lookup
 export interface CollisionInput {
   items: DiagramItem[];
   lookup: ResourceLookup;
+  ppf: number;
   zones: RestrictedZone[];
-  /** Usable area (feet). Resources that respect restricted areas must stay inside. */
+  /** Usable area (map px). Resources that respect restricted areas must stay inside. */
   bounds: AABB | null;
+  /** Only report conflicts involving these ids (fast path while dragging). */
+  only?: Set<string>;
 }
 
 /** Returns the ids of items that overlap other furniture or sit in a restricted area. */
-export function findConflicts({ items, lookup, zones, bounds }: CollisionInput): Set<string> {
+export function findConflicts({ items, lookup, ppf, zones, bounds }: CollisionInput): Set<string> {
   const bad = new Set<string>();
   type Entry = { id: string; groupKey: string; pieces: Piece[]; box: AABB };
   const entries: Entry[] = [];
   for (const it of items) {
     if (it.type !== 'resource') continue;
-    const pieces = itemPieces(it, lookup);
+    const pieces = itemPieces(it, lookup, ppf);
     if (!pieces.length) continue;
     entries.push({ id: it.id, groupKey: it.id, pieces, box: polyAABB(pieces.map((p) => p.poly)) });
   }
 
   // Uniform grid spatial index keeps this fast with hundreds of chairs.
-  const CELL = 6;
+  const CELL = 6 * ppf; // ~6 ft cells
   const grid = new Map<string, number[]>();
   entries.forEach((e, i) => {
     for (let gx = Math.floor(e.box.minX / CELL); gx <= Math.floor(e.box.maxX / CELL); gx++)
@@ -267,7 +271,7 @@ export function findConflicts({ items, lookup, zones, bounds }: CollisionInput):
       if (checked.has(key)) continue;
       checked.add(key);
       const A = entries[i], B = entries[j];
-      if (!aabbOverlap(A.box, B.box, 0.02)) continue;
+      if (!aabbOverlap(A.box, B.box, 0)) continue;
       let hit = false;
       for (const pa of A.pieces) {
         if (!pa.resource.affectedByBoundaries) continue;
@@ -289,7 +293,7 @@ export function findConflicts({ items, lookup, zones, bounds }: CollisionInput):
       if (!p.resource.respectsRestrictedAreas) continue;
       if (bounds) {
         const b = polyAABB([p.poly]);
-        if (b.minX < bounds.minX - 0.01 || b.minY < bounds.minY - 0.01 || b.maxX > bounds.maxX + 0.01 || b.maxY > bounds.maxY + 0.01) { bad.add(e.id); break; }
+        if (b.minX < bounds.minX - 0.5 || b.minY < bounds.minY - 0.5 || b.maxX > bounds.maxX + 0.5 || b.maxY > bounds.maxY + 0.5) { bad.add(e.id); break; }
       }
       if (zonePolys.some((zp) => polysOverlap(p.poly, zp))) { bad.add(e.id); break; }
     }

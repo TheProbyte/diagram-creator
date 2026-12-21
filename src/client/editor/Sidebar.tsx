@@ -1,0 +1,449 @@
+import { useEffect, useMemo, useState } from 'react';
+import type { ResourceDef, ShapeItem, TextItem } from '../../shared/types';
+import { resourceCost } from '../../shared/geometry';
+import { Icon } from '../ui/Icon';
+import { Menu } from '../ui/dialogs';
+import { NumberSlider } from '../ui/NumberSlider';
+import { resourcePreview } from './render';
+import type { EditorStore } from './store';
+import { fmtFeet } from './snapping';
+import type { EditorController } from './controller';
+import { formatDate, formatTime } from './sheet';
+
+export function Sidebar({ store, ctl, isManager }: { store: EditorStore; ctl: EditorController; isManager: boolean }) {
+  if (store.mode === 'mapEdit') return <MapEditPanel store={store} ctl={ctl} />;
+  if (store.mode === 'resourceEdit') return <ResourceEditPanel store={store} ctl={ctl} />;
+  const sel = store.selectedItems;
+  return (
+    <div className="sidebar-inner">
+      <AddSection store={store} ctl={ctl} />
+      {sel.length > 0 ? <SelectionSettings store={store} ctl={ctl} isManager={isManager} /> : <EventCard store={store} ctl={ctl} />}
+      <ResourceGrid store={store} ctl={ctl} isManager={isManager} />
+      {isManager && (
+        <section className="side-section">
+          <h3 className="side-title">Room settings <span className="badge">Manager</span></h3>
+          <button className="btn btn-block" onClick={() => ctl.enterMapEdit()}><Icon name="map" size={18} /> Edit room map</button>
+        </section>
+      )}
+    </div>
+  );
+}
+
+function AddSection({ store, ctl }: { store: EditorStore; ctl: EditorController }) {
+  const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
+  return (
+    <section className="side-section">
+      <h3 className="side-title">Add</h3>
+      <div className="add-row">
+        <button className="btn add-btn" onClick={() => { const id = store.addText(); ctl.editText(id); }}>
+          <Icon name="text" size={18} /> Text
+        </button>
+        <button className="btn add-btn" onClick={(e) => { const r = e.currentTarget.getBoundingClientRect(); setMenu({ x: r.left, y: r.bottom + 6 }); }}>
+          <Icon name="shapes" size={18} /> Shape <Icon name="chevronDown" size={16} />
+        </button>
+      </div>
+      {menu && (
+        <Menu x={menu.x} y={menu.y} onClose={() => setMenu(null)} items={[
+          { label: 'Rectangle', icon: 'square', onSelect: () => store.addShape('rect') },
+          { label: 'Circle', icon: 'circle', onSelect: () => store.addShape('ellipse') },
+          { label: 'Triangle', icon: 'triangle', onSelect: () => store.addShape('triangle') },
+          { label: 'Line', icon: 'line', onSelect: () => store.addShape('line') },
+        ]} />
+      )}
+    </section>
+  );
+}
+
+function EventCard({ store, ctl }: { store: EditorStore; ctl: EditorController }) {
+  const e = store.event;
+  const empty = !e.eventName && !e.eventDate;
+  return (
+    <section className="side-section">
+      <h3 className="side-title">Event details</h3>
+      <div className="event-card">
+        {empty ? (
+          <p className="muted small">No event details yet. You can add them now or when you download.</p>
+        ) : (
+          <>
+            <div className="event-name">{e.eventName || 'Untitled event'}</div>
+            {e.ministry && <div className="muted small">{e.ministry}</div>}
+            {e.eventDate && <div className="small"><Icon name="calendar" size={14} /> {formatDate(e.eventDate)}</div>}
+            {e.startTime && <div className="small muted">Starts {formatTime(e.startTime)} · Set up by {formatTime(e.setupBy)}</div>}
+          </>
+        )}
+        <button className="btn btn-sm" onClick={() => ctl.editEvent()}><Icon name="edit" size={15} /> {empty ? 'Add details' : 'Edit details'}</button>
+      </div>
+    </section>
+  );
+}
+
+// ---------------------------------------------------------------------------
+
+function SelectionSettings({ store, ctl, isManager }: { store: EditorStore; ctl: EditorController; isManager: boolean }) {
+  const sel = store.selectedItems;
+  const single = sel.length === 1 ? sel[0] : null;
+  const allResources = sel.every((i) => i.type === 'resource');
+  const f = store.frame;
+  return (
+    <section className="side-section">
+      <h3 className="side-title">
+        {single ? (single.type === 'text' ? 'Text' : single.type === 'shape' ? 'Shape' : store.lookup(single.resourceId)?.name ?? 'Item') : `${sel.length} items selected`}
+        {store.selectionIsGroup && <span className="badge">Group</span>}
+      </h3>
+      {single?.type === 'text' && <TextSettings store={store} item={single} ctl={ctl} />}
+      {single?.type === 'shape' && <ShapeSettings store={store} item={single} />}
+      {single?.type === 'resource' && <ResourceInfo store={store} def={store.lookup(single.resourceId)} />}
+
+      {f && (single?.type !== 'shape' || single.shape !== 'line') && (
+        <div className="field-row">
+          <label className="field compact">
+            <span className="field-label">Rotation</span>
+            <div className="input-suffix">
+              <input className="input input-sm" type="number" step={15} value={Math.round(f.angle * 10) / 10}
+                onChange={(e) => { const v = Number(e.target.value); if (Number.isFinite(v)) store.rotateSelectionTo(((v % 360) + 360) % 360); }} />
+              <span>°</span>
+            </div>
+          </label>
+          <PositionFields store={store} />
+        </div>
+      )}
+
+      <div className="chip-row">
+        <button className="btn btn-sm" onClick={() => store.duplicate()}><Icon name="copy" size={15} /> Duplicate</button>
+        {sel.length > 1 && (
+          <button className="btn btn-sm" onClick={() => store.toggleGroup()}>
+            <Icon name={store.selectionIsGroup ? 'ungroup' : 'group'} size={15} /> {store.selectionIsGroup ? 'Ungroup' : 'Group'}
+          </button>
+        )}
+        <button className="btn btn-sm btn-danger-ghost" onClick={() => store.deleteSelection()}><Icon name="trash" size={15} /> Delete</button>
+      </div>
+
+      {isManager && single?.type === 'resource' && (
+        <div className="manager-box">
+          <div className="manager-head"><span>Manager resource settings</span></div>
+          <p className="muted small">Change this resource's size, color or quantity for everyone using this room.</p>
+          <button className="btn btn-sm" onClick={() => ctl.startResourceEdit(single.resourceId)}><Icon name="edit" size={15} /> Edit resource</button>
+        </div>
+      )}
+      {isManager && sel.length > 1 && allResources && (
+        <div className="manager-box">
+          <div className="manager-head"><span>Manager</span></div>
+          <p className="muted small">Save this arrangement (for example a table with chairs) as a single furniture item for this room.</p>
+          <button className="btn btn-sm" onClick={() => ctl.saveAsComposite()}><Icon name="package" size={15} /> Save as room resource</button>
+        </div>
+      )}
+    </section>
+  );
+}
+
+function PositionFields({ store }: { store: EditorStore }) {
+  const f = store.frame!;
+  const ppf = store.ppf;
+  const b = store.bounds;
+  const toFt = (px: number) => Math.round((px / ppf) * 10) / 10;
+  const set = (axis: 'x' | 'y', ft: number) => {
+    const target = (axis === 'x' ? b.minX : b.minY) + ft * ppf;
+    const cur = axis === 'x' ? f.cx : f.cy;
+    const d = target - cur;
+    if (Math.abs(d) < 0.01) return;
+    store.updateItems((i) => ({ ...i, [axis]: i[axis] + d }), { coalesce: 'pos' + axis });
+  };
+  return (
+    <>
+      <label className="field compact">
+        <span className="field-label">X (ft)</span>
+        <input className="input input-sm" type="number" step={0.5} value={toFt(f.cx - b.minX)} onChange={(e) => set('x', Number(e.target.value))} />
+      </label>
+      <label className="field compact">
+        <span className="field-label">Y (ft)</span>
+        <input className="input input-sm" type="number" step={0.5} value={toFt(f.cy - b.minY)} onChange={(e) => set('y', Number(e.target.value))} />
+      </label>
+    </>
+  );
+}
+
+function ResourceInfo({ store, def }: { store: EditorStore; def?: ResourceDef }) {
+  if (!def) return <p className="muted small">This item is no longer in the room's furniture list. It is kept as it was saved.</p>;
+  return (
+    <p className="muted small">
+      {def.parts?.length ? 'Prebuilt arrangement · moves and rotates as one piece' : `${fmtFeet(def.width)} × ${fmtFeet(def.height)} · size is fixed`}
+    </p>
+  );
+}
+
+function TextSettings({ store, item, ctl }: { store: EditorStore; item: TextItem; ctl: EditorController }) {
+  const upd = (p: Partial<TextItem>, key?: string) => store.updateItems((i) => (i.type === 'text' ? { ...i, ...p } : i), { coalesce: key });
+  const prev = (p: Partial<TextItem>) => store.previewItems((i) => (i.type === 'text' ? { ...i, ...p } : i));
+  const ppf = store.ppf;
+  return (
+    <div className="settings">
+      <label className="field">
+        <span className="field-label">Text</span>
+        <textarea className="input textarea" rows={3} value={item.text} onChange={(e) => upd({ text: e.target.value }, 'text')} />
+      </label>
+      <div className="field-row">
+        <label className="field compact">
+          <span className="field-label">Size (in)</span>
+          <input className="input input-sm" type="number" min={1} step={1} value={Math.round((item.fontSize / ppf) * 12)}
+            onChange={(e) => { const v = Number(e.target.value); if (v > 0) upd({ fontSize: (v / 12) * ppf }, 'fs'); }} />
+        </label>
+        <label className="field compact color-field">
+          <span className="field-label">Color</span>
+          <input type="color" value={item.color} onChange={(e) => upd({ color: e.target.value }, 'color')} />
+        </label>
+        <label className="field compact color-field">
+          <span className="field-label">Background</span>
+          <input type="color" value={item.background} disabled={!item.showBackground} onChange={(e) => upd({ background: e.target.value }, 'bg')} />
+        </label>
+      </div>
+      <div className="field-row">
+        <label className="check">
+          <input type="checkbox" checked={item.showBackground} onChange={(e) => upd({ showBackground: e.target.checked })} /> Show background
+        </label>
+        <NumberSlider label="Opacity" value={Math.round(item.opacity * 100)} min={5} max={100} suffix="%"
+          onChange={(v) => prev({ opacity: v / 100 })} onCommit={() => store.commitPreview()} />
+      </div>
+      <button className="btn btn-sm btn-ghost" onClick={() => ctl.editText(item.id)}><Icon name="edit" size={15} /> Edit on map</button>
+    </div>
+  );
+}
+
+function ShapeSettings({ store, item }: { store: EditorStore; item: ShapeItem }) {
+  const upd = (p: Partial<ShapeItem>, key?: string) => store.updateItems((i) => (i.type === 'shape' ? { ...i, ...p } : i), { coalesce: key });
+  const prev = (p: Partial<ShapeItem>) => store.previewItems((i) => (i.type === 'shape' ? { ...i, ...p } : i));
+  const ppf = store.ppf;
+  const ft = (px: number) => Math.round((px / ppf) * 10) / 10;
+  const isLine = item.shape === 'line';
+  return (
+    <div className="settings">
+      <div className="field-row">
+        <label className="field compact color-field">
+          <span className="field-label">{isLine ? 'Color' : 'Fill'}</span>
+          <input type="color" value={item.fill} onChange={(e) => upd({ fill: e.target.value }, 'fill')} />
+        </label>
+        <NumberSlider label="Opacity" value={Math.round(item.opacity * 100)} min={5} max={100} suffix="%"
+          onChange={(v) => prev({ opacity: v / 100 })} onCommit={() => store.commitPreview()} />
+        {(item.shape === 'rect' || item.shape === 'triangle') && (
+          <NumberSlider label="Corners" value={Math.round((item.cornerRadius / ppf) * 12)} min={0} max={Math.max(1, Math.round((Math.min(item.width, item.height) / 2 / ppf) * 12))} suffix="″"
+            onChange={(v) => prev({ cornerRadius: (v / 12) * ppf })} onCommit={() => store.commitPreview()} />
+        )}
+      </div>
+      <div className="field-row">
+        <label className="field compact">
+          <span className="field-label">{isLine ? 'Length (ft)' : 'Width (ft)'}</span>
+          <input className="input input-sm" type="number" min={0.1} step={0.5} value={ft(item.width)}
+            onChange={(e) => { const v = Number(e.target.value); if (v > 0) upd({ width: v * ppf }, 'w'); }} />
+        </label>
+        <label className="field compact">
+          <span className="field-label">{isLine ? 'Thickness (in)' : 'Height (ft)'}</span>
+          <input className="input input-sm" type="number" min={0.1} step={isLine ? 1 : 0.5} value={isLine ? Math.round((item.height / ppf) * 12 * 10) / 10 : ft(item.height)}
+            onChange={(e) => { const v = Number(e.target.value); if (v > 0) upd({ height: isLine ? (v / 12) * ppf : v * ppf }, 'h'); }} />
+        </label>
+      </div>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+
+function ResourceGrid({ store, ctl, isManager }: { store: EditorStore; ctl: EditorController; isManager: boolean }) {
+  const usage = store.usage;
+  const resources = store.room.resources;
+  const [q, setQ] = useState('');
+  const shown = useMemo(() => resources.filter((r) => r.name.toLowerCase().includes(q.trim().toLowerCase())), [resources, q]);
+  return (
+    <section className="side-section">
+      <h3 className="side-title">Furniture for this room</h3>
+      {resources.length > 8 && (
+        <div className="search-box sm">
+          <Icon name="search" size={16} />
+          <input className="input input-sm" placeholder="Find furniture" value={q} onChange={(e) => setQ(e.target.value)} />
+        </div>
+      )}
+      <div className="res-grid">
+        {shown.map((r) => {
+          const avail = available(r, store, usage);
+          const used = r.parts?.length ? null : usage.get(r.id) ?? 0;
+          return (
+            <button key={r.id} className="res-card" disabled={avail <= 0} draggable={avail > 0}
+              onDragStart={(e) => { e.dataTransfer.setData('text/x-np-resource', r.id); e.dataTransfer.effectAllowed = 'copy'; }}
+              onClick={() => store.addResource(r.id)} title={`Add ${r.name}`}>
+              <img src={resourcePreview(r, store.lookup)} alt="" width={48} height={48} draggable={false} />
+              <span className="res-name">{r.name}</span>
+              <span className={`res-count ${avail <= 0 ? 'out' : ''}`}>
+                {used !== null ? `Used: ${used}/${r.quantity}` : avail > 0 ? `${avail} available` : 'None left'}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+      {!resources.length && <p className="muted small">No furniture has been set up for this room yet.</p>}
+      {isManager && (
+        <button className="btn btn-block btn-dashed" onClick={() => ctl.addNewResource()}><Icon name="plus" size={18} /> Add New Resource</button>
+      )}
+    </section>
+  );
+}
+
+function available(r: ResourceDef, store: EditorStore, usage: Map<string, number>): number {
+  let n = Infinity;
+  for (const [id, need] of resourceCost(r.id, store.lookup)) {
+    const d = store.lookup(id);
+    if (!d) return 0;
+    n = Math.min(n, Math.floor((d.quantity - (usage.get(id) ?? 0)) / need));
+  }
+  return n === Infinity ? 0 : n;
+}
+
+// ---------------------------------------------------------------------------
+// Manager: edit a resource definition
+
+function ResourceEditPanel({ store, ctl }: { store: EditorStore; ctl: EditorController }) {
+  const d = store.resourceDraft!;
+  const o = store.resourceOriginal!;
+  const dirty = store.resourceIsNew || JSON.stringify(d) !== JSON.stringify(o);
+  const isComposite = !!d.parts?.length;
+  const set = (p: Partial<ResourceDef>) => ctl.updateDraft(p);
+  return (
+    <div className="sidebar-inner">
+      <section className="side-section">
+        <h3 className="side-title">{store.resourceIsNew ? 'New resource' : 'Edit resource'} <span className="badge">Manager</span></h3>
+        <p className="muted small">Changes apply to <b>this room only</b>{isComposite ? '' : '. Drag the handles on the map to resize'}.</p>
+        <label className="field">
+          <span className="field-label">Name</span>
+          <input className="input" value={d.name} onChange={(e) => set({ name: e.target.value })} />
+        </label>
+        {!isComposite && (
+          <>
+            <div className="field-row">
+              <label className="field compact">
+                <span className="field-label">Width (ft)</span>
+                <input className="input input-sm" type="number" min={0.1} step={0.1} value={d.width} onChange={(e) => { const v = Number(e.target.value); if (v > 0) set({ width: v }); }} />
+              </label>
+              <label className="field compact">
+                <span className="field-label">Depth (ft)</span>
+                <input className="input input-sm" type="number" min={0.1} step={0.1} value={d.height} onChange={(e) => { const v = Number(e.target.value); if (v > 0) set({ height: v }); }} />
+              </label>
+              <label className="field compact">
+                <span className="field-label">Shape</span>
+                <select className="input input-sm" value={d.shape} onChange={(e) => set({ shape: e.target.value as ResourceDef['shape'] })}>
+                  <option value="rect">Rectangle</option>
+                  <option value="circle">Circle</option>
+                  <option value="triangle">Triangle</option>
+                </select>
+              </label>
+            </div>
+            <div className="field-row">
+              <label className="field compact color-field">
+                <span className="field-label">Color</span>
+                <input type="color" value={d.color} onChange={(e) => set({ color: e.target.value })} />
+              </label>
+              <NumberSlider label="Opacity" value={Math.round(d.opacity * 100)} min={5} max={100} suffix="%" onChange={(v) => set({ opacity: v / 100 })} />
+              <NumberSlider label="Corners" value={Math.round(d.cornerRadius * 12)} min={0} max={Math.max(1, Math.round(Math.min(d.width, d.height) * 6))} suffix="″" onChange={(v) => set({ cornerRadius: v / 12 })} />
+            </div>
+            <label className="field compact">
+              <span className="field-label">Quantity available in this room</span>
+              <input className="input input-sm" type="number" min={0} step={1} value={d.quantity} onChange={(e) => set({ quantity: Math.max(0, Math.round(Number(e.target.value) || 0)) })} />
+            </label>
+            <label className="check"><input type="checkbox" checked={d.showName} onChange={(e) => set({ showName: e.target.checked })} /> Show name on the diagram</label>
+            <label className="check"><input type="checkbox" checked={d.marker === 'chair'} onChange={(e) => set({ marker: e.target.checked ? 'chair' : undefined })} /> Show seat back (chairs)</label>
+            <label className="check"><input type="checkbox" checked={d.affectedByBoundaries} onChange={(e) => set({ affectedByBoundaries: e.target.checked })} /> Affected by boundaries <span className="muted small">(turn off for chairs that tuck under tables)</span></label>
+            <label className="check"><input type="checkbox" checked={d.respectsRestrictedAreas} onChange={(e) => set({ respectsRestrictedAreas: e.target.checked })} /> Must stay out of restricted areas</label>
+          </>
+        )}
+        {isComposite && <p className="muted small">This is a prebuilt arrangement. Its pieces use the sizes and quantities of the individual resources.</p>}
+      </section>
+      <section className="side-section sticky-actions">
+        {dirty && <button className="btn btn-primary btn-block" onClick={() => ctl.saveResource()}><Icon name="check" size={18} /> Save Changes</button>}
+        <div className="chip-row">
+          {!store.resourceIsNew && dirty && <button className="btn btn-sm" onClick={() => ctl.resetResource()}>Reset</button>}
+          <button className="btn btn-sm" onClick={() => ctl.exitResourceEdit()}>{dirty ? 'Cancel' : 'Done'}</button>
+          {!store.resourceIsNew && <button className="btn btn-sm btn-danger-ghost" onClick={() => ctl.deleteResource()}><Icon name="trash" size={15} /> Delete permanently</button>}
+        </div>
+      </section>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Manager: edit the room map
+
+function MapEditPanel({ store, ctl }: { store: EditorStore; ctl: EditorController }) {
+  const d = store.mapDraft!;
+  const m = store.map;
+  const [snaps, setSnaps] = useState<{ id: string; name: string; createdAt: number }[] | null>(null);
+  useEffect(() => { ctl.listSnapshots().then(setSnaps).catch(() => setSnaps([])); }, [ctl, store.room.configVersion]);
+  const ftW = Math.round((d.crop.w / d.pxPerFoot) * 10) / 10, ftH = Math.round((d.crop.h / d.pxPerFoot) * 10) / 10;
+  return (
+    <div className="sidebar-inner">
+      <section className="side-section">
+        <h3 className="side-title">Edit room map <span className="badge">Manager</span></h3>
+        <p className="muted small">Changes here apply to everyone making diagrams for this room once you save.</p>
+      </section>
+
+      <section className="side-section">
+        <h4 className="side-sub"><Icon name="ruler" size={16} /> Scale</h4>
+        <p className="small">{Math.round(d.pxPerFoot * 100) / 100} map pixels per foot · working area {ftW}′ × {ftH}′</p>
+        {!d.calibrated && <p className="warn small"><Icon name="alert" size={14} /> Not calibrated yet. Furniture may not be to scale.</p>}
+        <button className={`btn btn-sm ${d.measuring ? 'btn-primary' : ''}`} onClick={() => ctl.toggleMeasure()}>
+          {d.measuring ? 'Click two points on the map…' : 'Measure a known distance'}
+        </button>
+        <p className="muted xsmall">Tip: measure across an object of known size, like an 8-foot table in the map's reference section.</p>
+        <label className="field compact">
+          <span className="field-label">Pixels per foot</span>
+          <input className="input input-sm" type="number" min={0.1} step={0.1} value={Math.round(d.pxPerFoot * 1000) / 1000}
+            onChange={(e) => { const v = Number(e.target.value); if (v > 0) ctl.updateMapDraft({ pxPerFoot: v, calibrated: true }); }} />
+        </label>
+      </section>
+
+      <section className="side-section">
+        <h4 className="side-sub"><Icon name="crop" size={16} /> Working area (crop)</h4>
+        <p className="muted small">Drag the white handles to hide the reference sidebar or notes. The original image is never changed.</p>
+        <button className="btn btn-sm" onClick={() => ctl.updateMapDraft({ crop: { x: 0, y: 0, w: m.imgW, h: m.imgH } })}>Show whole image</button>
+      </section>
+
+      <section className="side-section">
+        <h4 className="side-sub"><Icon name="ban" size={16} /> Restricted areas</h4>
+        <p className="muted small">Furniture can't be placed in red areas. They're hidden from everyone else.</p>
+        <div className="chip-row">
+          <button className="btn btn-sm" onClick={() => ctl.addZone()}><Icon name="plus" size={15} /> Add area</button>
+          {d.selectedZone && <button className="btn btn-sm btn-danger-ghost" onClick={() => ctl.deleteZone()}><Icon name="trash" size={15} /> Delete area</button>}
+        </div>
+        <p className="muted xsmall">{d.zones.length} area{d.zones.length === 1 ? '' : 's'}</p>
+      </section>
+
+      <section className="side-section">
+        <h4 className="side-sub"><Icon name="upload" size={16} /> Floor plan image</h4>
+        <p className="muted small">{m.source === 'upload' ? 'Using an image uploaded by a manager.' : 'Using the official image from the website files.'}</p>
+        <div className="chip-row">
+          <label className="btn btn-sm">
+            <Icon name="upload" size={15} /> Replace image
+            <input type="file" accept="image/png,image/jpeg,image/webp" hidden onChange={(e) => { const f = e.target.files?.[0]; if (f) ctl.replaceImage(f); e.target.value = ''; }} />
+          </label>
+          {m.source === 'upload' && <button className="btn btn-sm" onClick={() => ctl.revertImage()}>Use original</button>}
+        </div>
+        <p className="muted xsmall">Existing diagrams keep their furniture on the same spots, even if the new image is a different size.</p>
+      </section>
+
+      <section className="side-section">
+        <h4 className="side-sub"><Icon name="history" size={16} /> Calibration history</h4>
+        <p className="muted small">Snapshots save this room's scale, crop, restricted areas and furniture list.</p>
+        <button className="btn btn-sm" onClick={async () => { await ctl.saveSnapshot(); setSnaps(await ctl.listSnapshots()); }}><Icon name="save" size={15} /> Save snapshot</button>
+        <ul className="snap-list">
+          {snaps?.map((s) => (
+            <li key={s.id}>
+              <div><div className="small">{s.name}</div><div className="muted xsmall">{new Date(s.createdAt).toLocaleString()}</div></div>
+              <button className="btn btn-sm" onClick={() => ctl.restoreSnapshot(s.id, s.name)}>Restore</button>
+            </li>
+          ))}
+          {snaps && !snaps.length && <li className="muted xsmall">No snapshots yet.</li>}
+        </ul>
+      </section>
+
+      <section className="side-section sticky-actions">
+        <button className="btn btn-primary btn-block" onClick={() => ctl.saveMap()}><Icon name="check" size={18} /> Save Changes</button>
+        <button className="btn btn-block" onClick={() => ctl.exitMapEdit()}>Cancel</button>
+      </section>
+    </div>
+  );
+}

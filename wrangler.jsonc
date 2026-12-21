@@ -1,0 +1,30 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "northpointe-room-setups",
+  "account_id": "a2e1911ceb499b492ab18b8fc5ef02ef",
+  "main": "src/worker/index.ts",
+  "compatibility_date": "2026-12-01",
+  "rules": [
+    { "type": "Text", "globs": ["**/*.txt"], "fallthrough": true },
+    { "type": "Data", "globs": ["**/*.bin"], "fallthrough": true }
+  ],
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "northpointe-room-setups",
+      // Created with `wrangler d1 create northpointe-room-setups`
+      "database_id": "5f22759d-4dec-4c75-8114-f6de2b691773",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "r2_buckets": [
+    { "binding": "FILES", "bucket_name": "northpointe-room-setups" }
+  ],
+  "vars": {
+    // "dev" = any word signs in to one shared manager profile. Switch off before real use.
+    "AUTH_MODE": "dev",
+    "ALLOWED_EMAIL_DOMAIN": "northpointe.org",
+    "MANAGER_EMAILS": ""
+  },
+  "observability": { "enabled": true }
+}

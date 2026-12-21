@@ -1,7 +1,12 @@
 // Shared data types used by both the browser app and the Worker API.
-// All diagram coordinates and resource dimensions are stored in FEET,
-// measured from the top-left corner of the room's original map image.
-// A room's `pxPerFoot` converts between feet and original-image pixels.
+//
+// Units:
+//  - Positions on a diagram (items, zones, crop) are in ORIGINAL MAP PIXELS,
+//    measured from the top-left of the room's original floor plan image. They
+//    do not depend on screen size, zoom, or the optimized display image.
+//  - Resource dimensions are in FEET. The room's `pxPerFoot` converts feet to
+//    map pixels, so recalibrating a room fixes furniture size without moving
+//    anything off its spot on the floor plan.
 
 export type Role = 'user' | 'manager';
 
@@ -54,7 +59,7 @@ export interface Rect {
 
 export interface RestrictedZone {
   id: string;
-  x: number; // center, feet
+  x: number; // center, map px
   y: number;
   w: number;
   h: number;
@@ -96,7 +101,7 @@ export interface EventInfo {
 
 interface BaseItem {
   id: string;
-  x: number; // center, feet
+  x: number; // center, map px
   y: number;
   rotation: number; // degrees
   groupId?: string;
@@ -110,7 +115,7 @@ export interface ResourceItem extends BaseItem {
 export interface TextItem extends BaseItem {
   type: 'text';
   text: string;
-  fontSize: number; // feet
+  fontSize: number; // map px
   color: string;
   background: string;
   showBackground: boolean;
@@ -122,11 +127,11 @@ export type ShapeKind = 'rect' | 'ellipse' | 'triangle' | 'line';
 export interface ShapeItem extends BaseItem {
   type: 'shape';
   shape: ShapeKind;
-  width: number; // feet (for a line: its length)
-  height: number; // feet (for a line: its thickness)
+  width: number; // map px (for a line: its length)
+  height: number; // map px (for a line: its thickness)
   fill: string;
   opacity: number;
-  cornerRadius: number; // feet
+  cornerRadius: number; // map px
 }
 
 export type DiagramItem = ResourceItem | TextItem | ShapeItem;
@@ -136,6 +141,9 @@ export interface DiagramDoc {
   /** Appearance of every resource used, so old diagrams survive resource deletion. */
   resourceSnapshots: Record<string, ResourceDef>;
   roomConfigVersion?: number;
+  /** Original map width when last saved; if a manager replaces the map with a
+   *  different resolution, positions are rescaled on open. */
+  mapW?: number;
 }
 
 export interface DiagramSummary {

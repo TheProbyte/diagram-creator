@@ -1,0 +1,120 @@
+# Northpointe Room Setups
+
+A standalone website for creating locked-to-scale room setup diagrams for
+Northpointe Community Church, saving them to your account, and downloading a
+standardized PNG setup sheet to attach to an event request in Rock.
+
+Live (preview): https://northpointe-room-setups.latentdiffusionofficial.workers.dev
+
+## How it's built
+
+| Piece | What it does |
+| --- | --- |
+| **Cloudflare Worker** (`src/worker/index.ts`) | API under `/api/*`, sign-in, permissions (manager checks happen here, on the server), and serves the website |
+| **Cloudflare D1** (`migrations/`) | Users, sessions, diagrams (full editable data + thumbnail), room settings, room resources, calibration snapshots |
+| **Cloudflare R2** | Floor plan images (`static-maps/…` from the `maps/` folder, and `maps/<room>/…` uploaded by managers) |
+| **React + TypeScript + Vite** (`src/client/`) | Dashboard, room picker, editor |
+| **Canvas editor** (`src/client/editor/`) | Plain HTML canvas, no canvas library. `engine.ts` = drawing + mouse/touch, `store.ts` = data + undo/redo, `snapping.ts`, `render.ts` (shared by editor, export and thumbnails), `sheet.ts` (PNG setup sheet) |
+| **Shared** (`src/shared/`) | Types, room catalog (`locations.ts`), starter furniture (`defaultResources.ts`), geometry/collisions/inventory (`geometry.ts`) |
+
+Units: positions are stored in **original map pixels**; furniture sizes in **feet**.
+Each room has a `pxPerFoot` scale that managers calibrate. Zoom, screen size and
+optimized display images never change saved coordinates.
+
+The website's own files are packed into the Worker at build time
+(`scripts/embed-assets.mjs`) so a deploy is one upload; floor plans live in R2.
+
+## Run it locally
+
+Requires Node 20+.
+
+```bash
+npm install
+npm run db:migrate:local
+npm run dev
+```
+
+Open http://localhost:5173. Local data is stored in `.wrangler/` and is
+separate from the live website.
+
+To make map images from `maps/` show up locally, also run `npm run maps:upload:local` once.
+
+## Deploy
+
+```bash
+npx wrangler login
+npm run db:migrate:remote
+npm run deploy
+```
+
+`npm run deploy` builds the site, uploads any new or changed map images to R2,
+and deploys the Worker.
+
+First-time Cloudflare setup (already done for this project):
+
+```bash
+npx wrangler d1 create northpointe-room-setups
+npx wrangler r2 bucket create northpointe-room-setups
+```
+
+Put the D1 `database_id` and your `account_id` in `wrangler.jsonc`.
+
+## Sign-in (current state)
+
+`AUTH_MODE` in `wrangler.jsonc` is `"dev"`: **any word signs in to one shared
+manager profile.** This is for previewing only. Anyone with the link can get in.
+
+Before real use, switch to verified sign-in for `@northpointe.org`
+(`ALLOWED_EMAIL_DOMAIN`). The planned options are Microsoft or Google
+organizational sign-in, or Cloudflare Access in front of the site. Setting
+`AUTH_MODE` to anything other than `dev` refuses all sign-ins until then.
+
+Secrets (OAuth client secrets, etc.) go in with `npx wrangler secret put NAME`,
+or in `.dev.vars` locally. Never commit them.
+
+### Manager permissions
+
+Once real sign-in is on, list manager emails in `MANAGER_EMAILS`, or run:
+
+```bash
+npx wrangler d1 execute DB --remote --command "UPDATE users SET role='manager' WHERE email='name@northpointe.org'"
+```
+
+## Rooms and maps
+
+- **Add a map:** put the original PNG in `maps/` (don't resize it), set the room's
+  `map: 'file-name.png'` in `src/shared/locations.ts`, then deploy. Rooms without
+  a map show "Map coming soon". Managers can also upload a map from the editor
+  (**Edit room map → Replace image**) without a deploy.
+- **Add a room/building/campus:** add a node to `LOCATION_TREE` in
+  `src/shared/locations.ts`. `kind` picks its starter furniture list.
+- **Calibrate a room (manager):** open any diagram for the room → **Edit map** →
+  **Measure a known distance** across something like the 8-foot table in the
+  map's reference section → enter its length in feet. Then drag the white crop
+  handles to hide the reference sidebar, add restricted areas, and **Save Changes**.
+  **Save snapshot** keeps a restorable copy of the room's calibration and furniture.
+- **Furniture (manager):** select a piece → **Edit resource** to change size,
+  color, quantity, etc. for that room only. **Add New Resource** creates one;
+  select several pieces → **Save as room resource** makes a prebuilt
+  arrangement (like a table with chairs) that counts each piece against inventory.
+
+## Colors and spacing
+
+Everything visual (colors for light/dark mode, spacing, corner rounding,
+shadows, font, toolbar/sidebar sizes) is in **`src/client/theme.css`**.
+
+## Keyboard shortcuts (editor)
+
+| Keys | Action |
+| --- | --- |
+| Ctrl/⌘ Z, Ctrl/⌘ Shift Z | Undo, redo |
+| Ctrl/⌘ C / V / D | Copy, paste, duplicate |
+| Ctrl/⌘ G | Group / ungroup |
+| Delete / Backspace | Delete |
+| Arrows (Shift = ×10) | Nudge by one map pixel |
+| + / − | Bring forward / send backward (past the next overlapping item) |
+| Ctrl/⌘ + / − | Bring to front / send to back |
+| Hold Space, or middle mouse | Pan |
+| Hold Ctrl/⌘ while dragging | Place without snapping |
+| Hold Ctrl/⌘ while rotating | Rotate in 15° steps |
+| Esc | Deselect |

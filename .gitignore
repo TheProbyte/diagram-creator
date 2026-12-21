@@ -6,3 +6,4 @@ public/maps/
 src/shared/generated/maps.json
 *.log
 .DS_Store
+src/worker/generated/

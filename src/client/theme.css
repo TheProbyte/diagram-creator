@@ -1,0 +1,99 @@
+/* ==========================================================================
+   THEME — edit this file to change the website's colors, spacing, corner
+   rounding, shadows and fonts. Everything else reads from these variables.
+   ========================================================================== */
+
+:root {
+  /* Fonts */
+  --font: 'Inter Variable', Inter, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  --text-xs: 12px;
+  --text-sm: 14px;
+  --text-md: 16px;
+  --text-lg: 19px;
+  --text-xl: 24px;
+  --text-2xl: 32px;
+
+  /* Spacing scale */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+  --space-6: 32px;
+  --space-7: 48px;
+
+  /* Corner rounding */
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 18px;
+  --radius-pill: 999px;
+
+  /* Sizes */
+  --control-height: 42px;   /* buttons + inputs: large enough for easy clicking */
+  --toolbar-height: 60px;   /* editor top bar — fixed, never grows */
+  --sidebar-width: 312px;
+  --bottombar-height: 36px;
+
+  /* Motion */
+  --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --fast: 120ms;
+  --medium: 220ms;
+
+  /* ---- Light mode colors ---- */
+  --bg: #f6f5f2;            /* page background */
+  --surface: #ffffff;       /* cards, panels */
+  --surface-2: #f1f0ec;     /* inputs, subtle fills */
+  --surface-3: #e8e6e0;     /* hover on subtle fills */
+  --border: #e3e1db;
+  --border-strong: #cfccc4;
+  --text: #23221f;
+  --text-muted: #6b6960;
+  --text-faint: #9a978d;
+  --accent: #2f6b55;        /* main buttons, highlights */
+  --accent-hover: #285c49;
+  --accent-text: #ffffff;
+  --accent-soft: #e4efe9;
+  --danger: #c2412d;
+  --danger-soft: #fbe9e5;
+  --warning: #b7791f;
+  --selection: #2f7cf6;     /* canvas selection outline + guides */
+  --guide: #e8497a;         /* alignment guides + spacing labels */
+  --canvas-bg: #e9e7e1;     /* area around the floor plan */
+
+  --shadow-sm: 0 1px 2px rgba(30, 28, 22, 0.06);
+  --shadow-md: 0 4px 16px rgba(30, 28, 22, 0.08);
+  --shadow-lg: 0 18px 48px rgba(30, 28, 22, 0.16);
+  --focus-ring: 0 0 0 3px rgba(47, 107, 85, 0.28);
+
+  color-scheme: light;
+}
+
+/* ---- Dark mode colors (genuinely dark + neutral, no blue tint) ---- */
+:root[data-theme='dark'] {
+  --bg: #0a0a0a;
+  --surface: #141414;
+  --surface-2: #1c1c1c;
+  --surface-3: #262626;
+  --border: #262626;
+  --border-strong: #363636;
+  --text: #f2f2f2;
+  --text-muted: #a6a6a6;
+  --text-faint: #747474;
+  --accent: #5fb08f;
+  --accent-hover: #72c19f;
+  --accent-text: #0b1410;
+  --accent-soft: #18261f;
+  --danger: #ef6a55;
+  --danger-soft: #2c1512;
+  --warning: #e0a446;
+  --selection: #4c92ff;
+  --guide: #ff5c8f;
+  --canvas-bg: #101010;
+
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.5);
+  --shadow-md: 0 4px 16px rgba(0, 0, 0, 0.5);
+  --shadow-lg: 0 18px 48px rgba(0, 0, 0, 0.6);
+  --focus-ring: 0 0 0 3px rgba(95, 176, 143, 0.35);
+
+  color-scheme: dark;
+}
