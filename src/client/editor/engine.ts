@@ -18,8 +18,8 @@ type Handle =
 
 type Interaction =
   | { kind: 'none' }
-  | { kind: 'pending'; sx: number; sy: number; hitId: string | null; shift: boolean; touch: boolean; pointerType: string; longPress?: number }
-  | { kind: 'move'; startW: { x: number; y: number }; orig: Map<string, DiagramItem>; box: AABB; others: AABB[]; memo: SnapMemo; frame: Frame | null }
+  | { kind: 'pending'; sx: number; sy: number; hitId: string | null; shift: boolean; toggleOff?: string[]; touch: boolean; pointerType: string; longPress?: number }
+  | { kind: 'move'; startW: { x: number; y: number }; orig: Map<string, DiagramItem>; box: AABB; others: AABB[]; memo: SnapMemo; frame: Frame | null; last?: { x: number; y: number } }
   | { kind: 'marquee'; sx: number; sy: number; ex: number; ey: number; add: boolean; base: string[] }
   | { kind: 'pan'; sx: number; sy: number; ox: number; oy: number }
   | { kind: 'rotate'; c: { x: number; y: number }; a0: number; orig: Map<string, DiagramItem>; frame: Frame; labelAt: { x: number; y: number } }
@@ -372,8 +372,9 @@ export class CanvasEngine {
       if (e.shiftKey && s.mode === 'normal') {
         // toggle membership (whole group)
         const group = s.expandGroups([hitId]);
-        const next = selected ? s.selection.filter((id) => !group.includes(id)) : [...s.selection, ...group];
-        s.select(next);
+        // Already selected: only deselect if this turns out to be a click, so Shift+drag can move it.
+        if (selected) this.it.toggleOff = group;
+        else s.select([...s.selection, ...group]);
       } else if (!selected) s.select([hitId]);
       if (touch) {
         const it = this.it;
@@ -477,7 +478,8 @@ export class CanvasEngine {
     switch (it.kind) {
       case 'pending': {
         if (it.longPress) clearTimeout(it.longPress);
-        if (!it.hitId && !it.shift && s.mode === 'normal') s.select([]);
+        if (it.toggleOff) s.select(s.selection.filter((id) => !it.toggleOff!.includes(id)));
+        else if (!it.hitId && !it.shift && s.mode === 'normal') s.select([]);
         else if (it.hitId && !it.shift && s.selection.length > 1 && !s.selectionIsGroup) {
           // click on one item of a multi-selection selects just that item (or its group)
           s.select([it.hitId]);
@@ -546,16 +548,21 @@ export class CanvasEngine {
     this.it = { kind: 'move', startW: this.toWorld(sx, sy), orig, box, others, memo: {}, frame: s.frame ? { ...s.frame } : null };
   }
 
-  private doMove(p: { x: number; y: number }, e: PointerEvent) {
+  private doMove(p: { x: number; y: number }, e: { shiftKey: boolean; ctrlKey: boolean; metaKey: boolean }) {
     const it = this.it as Extract<Interaction, { kind: 'move' }>;
     const s = this.store;
     const w = this.toWorld(p.x, p.y);
     let dx = w.x - it.startW.x, dy = w.y - it.startW.y;
+    it.last = p;
+    // Shift: move in a perfectly straight line, whichever way you have dragged further
+    const lock = e.shiftKey ? (Math.abs(dx) >= Math.abs(dy) ? 'x' : 'y') : undefined;
+    if (lock === 'x') dy = 0;
+    if (lock === 'y') dx = 0;
     this.guides = [];
     this.measures = [];
     if (s.snapEnabled && !(e.ctrlKey || e.metaKey)) {
       const box = { minX: it.box.minX + dx, minY: it.box.minY + dy, maxX: it.box.maxX + dx, maxY: it.box.maxY + dy };
-      const r = snapMove(box, it.others, this.scale, s.ppf, it.memo);
+      const r = snapMove(box, it.others, this.scale, s.ppf, it.memo, lock);
       it.memo = r.memo;
       dx += r.dx; dy += r.dy;
       this.guides = r.guides;
@@ -698,6 +705,8 @@ export class CanvasEngine {
 
   private onKey(e: KeyboardEvent, down: boolean) {
     this.ctrlDown = e.ctrlKey || e.metaKey;
+    // pressing or releasing Shift mid-drag straightens or frees the move right away
+    if (e.key === 'Shift' && this.it.kind === 'move' && this.it.last) this.doMove(this.it.last, e);
     if (e.code === 'Space') {
       const t = e.target as HTMLElement;
       if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable || t.tagName === 'BUTTON' || t.tagName === 'SELECT')) return;
@@ -946,7 +955,7 @@ export class CanvasEngine {
       const halfScreenH = (f.h * this.scale) / 2;
       const o = rotatePt(0, (halfScreenH + gap) / this.scale, isLine ? 0 : f.angle);
       const sp = this.toScreen(f.cx + o.x, f.cy + o.y);
-      const r = coarse ? 15 : 11;
+      const r = coarse ? 16 : 13;
       this.handles.push({ kind: 'rotate', x: sp.x, y: sp.y });
       ctx.fillStyle = '#ffffff';
       ctx.strokeStyle = 'rgba(0,0,0,0.12)';
@@ -956,15 +965,16 @@ export class CanvasEngine {
       ctx.beginPath(); ctx.arc(sp.x, sp.y, r, 0, Math.PI * 2); ctx.fill();
       ctx.shadowColor = 'transparent';
       ctx.stroke();
-      // rotate arrow icon
+      // standard clockwise arrow (24×24 icon path)
+      const k = (r * 1.2) / 24;
+      ctx.save();
+      ctx.translate(sp.x - 12 * k, sp.y - 12 * k);
+      ctx.scale(k, k);
       ctx.strokeStyle = '#333';
-      ctx.lineWidth = 1.6;
-      ctx.lineCap = 'round';
-      const ir = r * 0.48;
-      ctx.beginPath(); ctx.arc(sp.x, sp.y, ir, -Math.PI * 0.15, Math.PI * 1.35); ctx.stroke();
-      const ex = sp.x + ir * Math.cos(-Math.PI * 0.15), ey = sp.y + ir * Math.sin(-Math.PI * 0.15);
-      ctx.beginPath(); ctx.moveTo(ex - 3.5, ey - 2.5); ctx.lineTo(ex, ey); ctx.lineTo(ex + 1.5, ey - 4); ctx.stroke();
-      ctx.lineCap = 'butt';
+      ctx.lineWidth = 2.6;
+      ctx.lineCap = ctx.lineJoin = 'round';
+      ctx.stroke(ROTATE_ICON);
+      ctx.restore();
     }
   }
 
@@ -1066,6 +1076,8 @@ function roundRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: numbe
 }
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
+
+const ROTATE_ICON = new Path2D('M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8M21 3v5h-5');
 
 function rotatedCursor(dir: Dir, angle: number): string {
   const order: Dir[] = ['n', 'ne', 'e', 'se', 's', 'sw', 'w', 'nw'];

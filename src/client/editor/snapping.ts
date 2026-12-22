@@ -21,7 +21,7 @@ const SPACE_PX = 5.5;
 const HYST = 1.6;
 const NEAR_PX = 420; // how far (screen px) other objects can be and still count
 
-export function snapMove(box: AABB, others: AABB[], scale: number, ppf: number, memo: SnapMemo, safeGapFt = 0.25): SnapResult {
+export function snapMove(box: AABB, others: AABB[], scale: number, ppf: number, memo: SnapMemo, only?: 'x' | 'y', safeGapFt = 0.25): SnapResult {
   const T = ALIGN_PX / scale;
   const Ts = SPACE_PX / scale;
   const near = NEAR_PX / scale;
@@ -126,8 +126,9 @@ export function snapMove(box: AABB, others: AABB[], scale: number, ppf: number, 
     return fresh[0];
   };
 
-  const cx = solve('x');
-  const cy = solve('y');
+  // while a drag is locked to one direction, only snap along it
+  const cx = only === 'y' ? null : solve('x');
+  const cy = only === 'x' ? null : solve('y');
   const guides: Guide[] = [];
   const measures: Measure[] = [];
   const dx = cx?.delta ?? 0, dy = cy?.delta ?? 0;
