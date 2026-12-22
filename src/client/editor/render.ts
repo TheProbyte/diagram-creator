@@ -66,6 +66,18 @@ function shapePath(ctx: CanvasRenderingContext2D, shape: string, w: number, h: n
     ctx.beginPath();
     ctx.ellipse(0, 0, w / 2, h / 2, 0, 0, Math.PI * 2);
   } else if (shape === 'triangle') trianglePath(ctx, w, h, r);
+  else if (shape === 'half') {
+    // half-round table: curve on the left, flat side on the right with a small notch
+    const rx = Math.min(w, h / 2), notch = Math.min(w, h) * 0.2;
+    ctx.beginPath();
+    ctx.moveTo(w / 2, h / 2);
+    ctx.lineTo(-w / 2 + rx, h / 2);
+    ctx.ellipse(-w / 2 + rx, 0, rx, h / 2, 0, Math.PI / 2, Math.PI * 1.5);
+    ctx.lineTo(w / 2, -h / 2);
+    ctx.lineTo(w / 2, -notch);
+    ctx.arc(w / 2, 0, notch, -Math.PI / 2, Math.PI / 2, true);
+    ctx.closePath();
+  }
   else roundRectPath(ctx, -w / 2, -h / 2, w, h, r);
 }
 
@@ -99,6 +111,14 @@ function drawSimpleResource(ctx: CanvasRenderingContext2D, def: ResourceDef, ppf
     ctx.fillStyle = shade(def.color, -0.35);
     ctx.fillRect(-w / 2, -h / 2, w, h * 0.28);
     ctx.restore();
+  } else if (def.marker === 'hole') {
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.arc(0, -h * 0.24, w * 0.11, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (def.marker === 'net') {
+    ctx.fillStyle = '#dbdbdb';
+    ctx.fillRect(-w * 0.01, -h / 2, w * 0.02, h);
   }
   ctx.globalAlpha = 1;
   if (opts.conflict) {
@@ -109,11 +129,20 @@ function drawSimpleResource(ctx: CanvasRenderingContext2D, def: ResourceDef, ppf
     ctx.lineWidth = 2 / opts.scale;
     ctx.stroke();
   }
-  if (def.showName) drawFittedLabel(ctx, def.name, def.shape === 'triangle' ? w * 0.5 : w, def.shape === 'triangle' ? h * 0.45 : h, def.shape === 'triangle' ? h * 0.18 : 0, isDark(def.color) ? '#ffffff' : '#1d1d1b');
+  if (!def.showName || opts.noNames) return;
+  const color = isDark(def.color) ? '#ffffff' : '#1d1d1b';
+  const tri = def.shape === 'triangle', half = def.shape === 'half';
+  // keep names readable: never upside down
+  const deg = (((opts.rotation ?? 0) % 360) + 360) % 360;
+  const flip = deg > 90.5 && deg <= 270.5 ? -1 : 1;
+  ctx.save();
+  if (flip < 0) ctx.rotate(Math.PI);
+  drawFittedLabel(ctx, def.name, tri ? w * 0.5 : half ? w * 0.82 : w, tri ? h * 0.45 : h, flip * (half ? -w * 0.07 : 0), flip * (tri ? h * 0.18 : 0), color);
+  ctx.restore();
 }
 
 /** Bold label auto-sized to fit inside w×h with padding. Scales naturally with zoom. */
-function drawFittedLabel(ctx: CanvasRenderingContext2D, text: string, w: number, h: number, dy: number, color: string) {
+function drawFittedLabel(ctx: CanvasRenderingContext2D, text: string, w: number, h: number, dx: number, dy: number, color: string) {
   const pad = Math.min(w, h) * 0.12;
   const availW = w - pad * 2, availH = h - pad * 2;
   if (availW <= 0 || availH <= 0) return;
@@ -142,13 +171,16 @@ function drawFittedLabel(ctx: CanvasRenderingContext2D, text: string, w: number,
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   const lh = size * 1.15;
-  best.lines.forEach((ln, i) => ctx.fillText(ln, 0, dy + (i - (best.lines.length - 1) / 2) * lh));
+  best.lines.forEach((ln, i) => ctx.fillText(ln, dx, dy + (i - (best.lines.length - 1) / 2) * lh));
 }
 
 export interface DrawOpts {
   conflict?: boolean;
   /** current screen px per map px, used for hairline widths */
   scale: number;
+  /** how far the item is turned (degrees), so its name can be kept upright */
+  rotation?: number;
+  noNames?: boolean;
 }
 
 export function drawResourceDef(ctx: CanvasRenderingContext2D, def: ResourceDef, lookup: ResourceLookup, ppf: number, opts: DrawOpts) {
@@ -161,7 +193,7 @@ export function drawResourceDef(ctx: CanvasRenderingContext2D, def: ResourceDef,
       ctx.save();
       ctx.translate(p.dx * ppf, p.dy * ppf);
       ctx.rotate(p.rotation * DEG);
-      drawSimpleResource(ctx, r, ppf, opts);
+      drawSimpleResource(ctx, p.color ? { ...r, color: p.color } : r, ppf, { ...opts, rotation: (opts.rotation ?? 0) + p.rotation });
       ctx.restore();
     }
     return;
@@ -212,7 +244,7 @@ export function drawItem(ctx: CanvasRenderingContext2D, item: DiagramItem, looku
   ctx.rotate(item.rotation * DEG);
   if (item.type === 'resource') {
     const def = lookup(item.resourceId);
-    if (def) drawResourceDef(ctx, def, lookup, ppf, opts);
+    if (def) drawResourceDef(ctx, def, lookup, ppf, { ...opts, rotation: item.rotation });
     else {
       ctx.fillStyle = '#999';
       ctx.fillRect(-ppf / 2, -ppf / 2, ppf, ppf);
@@ -227,8 +259,8 @@ export { lineEndpoints };
 /** Small preview image for the sidebar resource grid. */
 const previewCache = new Map<string, string>();
 export function resourcePreview(def: ResourceDef, lookup: ResourceLookup, size = 56): string {
-  const parts = def.parts?.map((p) => lookup(p.resourceId)).map((r) => r && `${r.width}x${r.height}${r.color}${r.shape}`).join(',');
-  const key = `${def.id}|${def.width}|${def.height}|${def.color}|${def.shape}|${def.opacity}|${def.cornerRadius}|${parts}|${size}`;
+  const parts = def.parts?.map((p) => ({ p, r: lookup(p.resourceId) })).map(({ p, r }) => r && `${r.width}x${r.height}${p.color ?? r.color}${r.shape}`).join(',');
+  const key = `${def.id}|${def.width}|${def.height}|${def.color}|${def.shape}|${def.opacity}|${def.cornerRadius}|${def.marker}|${parts}|${size}`;
   const hit = previewCache.get(key);
   if (hit) return hit;
   const dpr = 2;
@@ -239,7 +271,7 @@ export function resourcePreview(def: ResourceDef, lookup: ResourceLookup, size =
   const ppf = (size * 0.86) / Math.max(w, h, 0.1);
   ctx.scale(dpr, dpr);
   ctx.translate(size / 2, size / 2);
-  drawResourceDef(ctx, { ...def, showName: false }, lookup, ppf, { scale: 1 });
+  drawResourceDef(ctx, def, lookup, ppf, { scale: 1, noNames: true });
   const url = c.toDataURL();
   previewCache.set(key, url);
   return url;

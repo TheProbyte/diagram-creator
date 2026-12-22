@@ -146,7 +146,7 @@ export class EditorController {
     const s = this.store;
     const draft: ResourceDef = {
       id: DRAFT_ID, locationId: s.room.locationId, name: 'New Resource', shape: 'rect', width: 4, height: 2.5,
-      color: '#7f8c9a', opacity: 1, cornerRadius: 0, quantity: 10, showName: true, affectedByBoundaries: true,
+      color: '#7f8c9a', opacity: 1, cornerRadius: 0, quantity: null, showName: true, affectedByBoundaries: true,
       respectsRestrictedAreas: true, sort: 9999,
     };
     s.resourceDraft = draft;
@@ -185,7 +185,7 @@ export class EditorController {
     try {
       await api.createResource(s.room.locationId, {
         name, shape: 'rect', width: (b.maxX - b.minX) / ppf, height: (b.maxY - b.minY) / ppf, color: '#888888', opacity: 1,
-        cornerRadius: 0, quantity: 0, showName: false, affectedByBoundaries: true, respectsRestrictedAreas: true, parts,
+        cornerRadius: 0, quantity: null, showName: false, affectedByBoundaries: true, respectsRestrictedAreas: true, parts,
       });
       await this.reloadRoom();
       toast(`"${name}" added to this room's furniture.`, 'success');

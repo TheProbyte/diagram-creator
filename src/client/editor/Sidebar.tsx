@@ -271,7 +271,7 @@ function ResourceGrid({ store, ctl, isManager }: { store: EditorStore; ctl: Edit
               <img src={resourcePreview(r, store.lookup)} alt="" width={48} height={48} draggable={false} />
               <span className="res-name">{r.name}</span>
               <span className={`res-count ${avail <= 0 ? 'out' : ''}`}>
-                {used !== null ? `Used: ${used}/${r.quantity}` : avail > 0 ? `${avail} available` : 'None left'}
+                {used !== null ? (r.quantity == null ? `Used: ${used}` : `Used: ${used}/${r.quantity}`) : avail === Infinity ? 'Ready-made set' : avail > 0 ? `${avail} available` : 'None left'}
               </span>
             </button>
           );
@@ -290,9 +290,10 @@ function available(r: ResourceDef, store: EditorStore, usage: Map<string, number
   for (const [id, need] of resourceCost(r.id, store.lookup)) {
     const d = store.lookup(id);
     if (!d) return 0;
+    if (d.quantity == null) continue; // no limit set
     n = Math.min(n, Math.floor((d.quantity - (usage.get(id) ?? 0)) / need));
   }
-  return n === Infinity ? 0 : n;
+  return n;
 }
 
 // ---------------------------------------------------------------------------
@@ -330,6 +331,7 @@ function ResourceEditPanel({ store, ctl }: { store: EditorStore; ctl: EditorCont
                   <option value="rect">Rectangle</option>
                   <option value="circle">Circle</option>
                   <option value="triangle">Triangle</option>
+                  <option value="half">Half-round</option>
                 </select>
               </label>
             </div>
@@ -343,7 +345,7 @@ function ResourceEditPanel({ store, ctl }: { store: EditorStore; ctl: EditorCont
             </div>
             <label className="field compact">
               <span className="field-label">Quantity available in this room</span>
-              <input className="input input-sm" type="number" min={0} step={1} value={d.quantity} onChange={(e) => set({ quantity: Math.max(0, Math.round(Number(e.target.value) || 0)) })} />
+              <input className="input input-sm" type="number" min={0} step={1} placeholder="No limit" value={d.quantity ?? ''} onChange={(e) => set({ quantity: e.target.value === '' ? null : Math.max(0, Math.round(Number(e.target.value) || 0)) })} />
             </label>
             <label className="check"><input type="checkbox" checked={d.showName} onChange={(e) => set({ showName: e.target.checked })} /> Show name on the diagram</label>
             <label className="check"><input type="checkbox" checked={d.marker === 'chair'} onChange={(e) => set({ marker: e.target.checked ? 'chair' : undefined })} /> Show seat back (chairs)</label>

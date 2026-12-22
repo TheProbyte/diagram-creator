@@ -17,7 +17,8 @@ export interface User {
   role: Role;
 }
 
-export type ResourceShape = 'rect' | 'circle' | 'triangle';
+/** 'half' = half-round kid's table: flat side (with a notch) on the right, curve on the left. */
+export type ResourceShape = 'rect' | 'circle' | 'triangle' | 'half';
 
 /** One piece of a composite resource, positioned relative to the composite's center. */
 export interface CompositePart {
@@ -25,6 +26,7 @@ export interface CompositePart {
   dx: number; // feet
   dy: number; // feet
   rotation: number; // degrees
+  color?: string; // drawn in this color instead of the resource's own
 }
 
 export interface ResourceDef {
@@ -37,14 +39,14 @@ export interface ResourceDef {
   color: string;
   opacity: number; // 0..1
   cornerRadius: number; // feet
-  quantity: number; // physical inventory available in this room
+  quantity: number | null; // physical inventory available in this room; null = no limit set
   showName: boolean;
   /** Can collide with other furniture (off = may tuck under tables, etc.) */
   affectedByBoundaries: boolean;
   /** Must stay out of restricted areas and inside the map. Kept separate on purpose. */
   respectsRestrictedAreas: boolean;
-  /** Draw a darker "back" strip so the facing direction is visible (chairs). */
-  marker?: 'chair';
+  /** Extra detail: a darker chair back, a cornhole hole, or a ping pong net. */
+  marker?: 'chair' | 'hole' | 'net';
   /** When set, this resource is a predefined arrangement of other resources. */
   parts?: CompositePart[];
   sort: number;

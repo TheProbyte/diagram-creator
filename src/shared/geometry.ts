@@ -45,9 +45,24 @@ export function trianglePoly(cx: number, cy: number, w: number, h: number, deg: 
   });
 }
 
-export function shapePoly(shape: 'rect' | 'circle' | 'ellipse' | 'triangle', cx: number, cy: number, w: number, h: number, deg: number): Poly {
+/** Half-round table outline (flat side right). The notch is ignored: nothing fits in it. */
+export function halfPoly(cx: number, cy: number, w: number, h: number, deg: number, n = 16): Poly {
+  const rx = Math.min(w, h / 2);
+  const pts: [number, number][] = [[w / 2, -h / 2], [w / 2, h / 2]];
+  for (let i = 0; i <= n; i++) {
+    const t = Math.PI / 2 + (i / n) * Math.PI;
+    pts.push([-w / 2 + rx + Math.cos(t) * rx, (Math.sin(t) * h) / 2]);
+  }
+  return pts.map(([x, y]) => {
+    const p = rotatePt(x, y, deg);
+    return { x: cx + p.x, y: cy + p.y };
+  });
+}
+
+export function shapePoly(shape: 'rect' | 'circle' | 'ellipse' | 'triangle' | 'half', cx: number, cy: number, w: number, h: number, deg: number): Poly {
   if (shape === 'circle' || shape === 'ellipse') return ellipsePoly(cx, cy, w, h, deg);
   if (shape === 'triangle') return trianglePoly(cx, cy, w, h, deg);
+  if (shape === 'half') return halfPoly(cx, cy, w, h, deg);
   return rectPoly(cx, cy, w, h, deg);
 }
 
@@ -219,7 +234,7 @@ export function checkInventory(adding: string[], existing: DiagramItem[], lookup
   const short: string[] = [];
   for (const [id, n] of need) {
     const def = lookup(id);
-    if (!def) continue;
+    if (!def || def.quantity == null) continue;
     const left = def.quantity - (used.get(id) ?? 0);
     if (n > left) short.push(`${def.name} (need ${n}, ${Math.max(0, left)} left)`);
   }

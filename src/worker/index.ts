@@ -3,7 +3,7 @@
 // the built frontend (Workers Static Assets, single-page-app fallback).
 
 import { ROOMS_BY_ID } from '../shared/locations';
-import { defaultResourcesFor } from '../shared/defaultResources';
+import { FURNITURE_VERSION, defaultResourcesFor } from '../shared/defaultResources';
 import type { DiagramDoc, EventInfo, MapConfig, ResourceDef, Role, User } from '../shared/types';
 import mapManifest from '../shared/generated/maps.json';
 import mapSettings from '../shared/mapSettings.json';
@@ -181,12 +181,12 @@ function pickMap(c: StoredConfig) {
   return { imgW: c.imgW, imgH: c.imgH, pxPerFoot: c.pxPerFoot, calibrated: c.calibrated, crop: c.crop, zones: c.zones };
 }
 
-async function loadConfig(env: Env, locationId: string): Promise<{ config: StoredConfig; version: number; seeded: boolean }> {
+async function loadConfig(env: Env, locationId: string): Promise<{ config: StoredConfig; version: number; seeded: number }> {
   const row = await env.DB.prepare(`SELECT config_json, version, seeded FROM room_configs WHERE location_id = ?`)
     .bind(locationId)
     .first<{ config_json: string; version: number; seeded: number }>();
-  if (!row) return { config: defaultConfig(locationId), version: 0, seeded: false };
-  return { config: resolveConfig(locationId, JSON.parse(row.config_json)), version: row.version, seeded: !!row.seeded };
+  if (!row) return { config: defaultConfig(locationId), version: 0, seeded: 0 };
+  return { config: resolveConfig(locationId, JSON.parse(row.config_json)), version: row.version, seeded: row.seeded };
 }
 
 async function saveConfig(env: Env, locationId: string, config: StoredConfig, userId: string | null, seeded = true): Promise<number> {
@@ -206,19 +206,29 @@ async function loadResources(env: Env, locationId: string): Promise<ResourceDef[
   return rows.results.map((r) => JSON.parse(r.data_json) as ResourceDef);
 }
 
+/** Fill a room with its furniture the first time it is opened, and again when
+ *  FURNITURE_VERSION goes up. Furniture keeps its id, so saved diagrams simply
+ *  pick up the new look; anything dropped still draws from the diagram's own copy. */
 async function ensureSeeded(env: Env, locationId: string) {
-  const { seeded } = await loadConfig(env, locationId);
-  if (seeded) return;
-  const room = ROOMS_BY_ID.get(locationId)!;
-  const defs = defaultResourcesFor(locationId, room.kind);
-  const stmts = defs.map((d) =>
-    env.DB.prepare(`INSERT OR IGNORE INTO resources (id, location_id, data_json, sort, updated_at) VALUES (?, ?, ?, ?, ?)`).bind(d.id, locationId, JSON.stringify(d), d.sort, now()),
-  );
+  const { config, version, seeded } = await loadConfig(env, locationId);
+  if (seeded >= FURNITURE_VERSION) return;
+  const stmts: D1PreparedStatement[] = [];
+  if (version > 1) {
+    // Someone edited this room: keep a copy they can restore.
+    const data = JSON.stringify({ config, resources: await loadResources(env, locationId) });
+    stmts.push(
+      env.DB.prepare(`INSERT OR IGNORE INTO room_snapshots (id, location_id, name, data_json, created_at, created_by) VALUES (?, ?, ?, ?, ?, NULL)`)
+        .bind(`${locationId}:before-furniture-v${FURNITURE_VERSION}`, locationId, 'Before furniture update', data, now()),
+    );
+  }
+  stmts.push(env.DB.prepare(`DELETE FROM resources WHERE location_id = ?`).bind(locationId));
+  for (const d of defaultResourcesFor(locationId))
+    stmts.push(env.DB.prepare(`INSERT OR REPLACE INTO resources (id, location_id, data_json, sort, updated_at) VALUES (?, ?, ?, ?, ?)`).bind(d.id, locationId, JSON.stringify(d), d.sort, now()));
   stmts.push(
     env.DB.prepare(
-      `INSERT INTO room_configs (location_id, config_json, version, seeded, updated_at) VALUES (?, ?, 1, 1, ?)
-       ON CONFLICT(location_id) DO UPDATE SET seeded = 1`,
-    ).bind(locationId, '{}', now()), // empty = keep following the official map's settings
+      `INSERT INTO room_configs (location_id, config_json, version, seeded, updated_at) VALUES (?, '{}', 1, ?, ?)
+       ON CONFLICT(location_id) DO UPDATE SET seeded = excluded.seeded, version = room_configs.version + 1`, // '{}' = keep following the official map's settings
+    ).bind(locationId, FURNITURE_VERSION, now()),
   );
   await env.DB.batch(stmts);
 }
@@ -245,7 +255,7 @@ function validateResource(locationId: string, r: ResourceDef, existingIds: Set<s
   };
   const name = String(r.name ?? '').trim().slice(0, 80);
   if (!name) throw new HttpError(400, 'Resource name is required.');
-  if (!['rect', 'circle', 'triangle'].includes(r.shape)) throw new HttpError(400, 'Invalid shape.');
+  if (!['rect', 'circle', 'triangle', 'half'].includes(r.shape)) throw new HttpError(400, 'Invalid shape.');
   const parts = Array.isArray(r.parts) && r.parts.length ? r.parts : undefined;
   if (parts) {
     for (const p of parts) {
@@ -263,11 +273,11 @@ function validateResource(locationId: string, r: ResourceDef, existingIds: Set<s
     color: /^#[0-9a-f]{6}$/i.test(r.color) ? r.color : '#888888',
     opacity: num(r.opacity, 0.05, 1, 'Opacity'),
     cornerRadius: num(r.cornerRadius ?? 0, 0, 250, 'Corner radius'),
-    quantity: Math.round(num(r.quantity, 0, 100000, 'Quantity')),
+    quantity: r.quantity == null ? null : Math.round(num(r.quantity, 0, 100000, 'Quantity')),
     showName: !!r.showName,
     affectedByBoundaries: !!r.affectedByBoundaries,
     respectsRestrictedAreas: r.respectsRestrictedAreas !== false,
-    marker: r.marker === 'chair' ? 'chair' : undefined,
+    marker: r.marker && ['chair', 'hole', 'net'].includes(r.marker) ? r.marker : undefined,
     parts,
     sort: Math.round(Number(r.sort) || 0),
   };
