@@ -12,7 +12,7 @@ import { uid, type EditorStore } from './store';
 export interface ControllerHooks {
   editEvent: () => void;
   editText: (id: string) => void;
-  makeRows: () => void;
+  makeRows: (resourceId?: string) => void;
   setImage: (img: HTMLImageElement | null) => void;
 }
 
@@ -24,7 +24,7 @@ export class EditorController {
 
   editEvent() { this.hooks.editEvent(); }
   editText(id: string) { this.hooks.editText(id); }
-  makeRows() { this.hooks.makeRows(); }
+  makeRows(resourceId?: string) { this.hooks.makeRows(resourceId); }
 
   /** Returns false (after explaining why) if the rows couldn't be placed. */
   placeRows(resourceId: string, layout: RowLayout): boolean {

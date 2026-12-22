@@ -1,5 +1,5 @@
 // Small fetch wrapper for the Worker API.
-import type { DeletedDiagram, Diagram, DiagramDoc, DiagramSummary, EventInfo, MapConfig, ResourceDef, RoomData, User } from '../shared/types';
+import type { DeletedDiagram, Diagram, DiagramDoc, DiagramSummary, EventInfo, MapConfig, Person, Report, ReportKind, ResourceDef, RoomData, User } from '../shared/types';
 
 export class ApiError extends Error {
   constructor(public status: number, message: string, public data: any = {}) {
@@ -35,6 +35,15 @@ export const api = {
   /** `needName` comes back when the email is new; call again with a name to make the account. */
   login: (d: { email: string; name?: string; remember: boolean }) => call<{ user?: User; needName?: boolean; email?: string }>('POST', '/api/auth/login', d),
   logout: () => call('POST', '/api/auth/logout', {}),
+
+  people: () => call<{ people: Person[] }>('GET', '/api/people'),
+  setManager: (id: string, manager: boolean) => call('PUT', `/api/people/${id}/role`, { manager }),
+
+  sendReport: (r: { kind: ReportKind; locationId: string | null; message: string }) => call('POST', '/api/reports', r),
+  reports: () => call<{ reports: Report[] }>('GET', '/api/reports'),
+  openReports: () => call<{ open: number }>('GET', '/api/reports/open'),
+  setReportDone: (id: string, done: boolean) => call('PUT', `/api/reports/${id}/done`, { done }),
+  deleteReport: (id: string) => call('DELETE', `/api/reports/${id}`),
 
   locations: () => call<{ locations: Record<string, { available: boolean; thumbUrl: string | null }> }>('GET', '/api/locations'),
   room: (id: string) => call<RoomData>('GET', `/api/rooms/${id}`),

@@ -3,6 +3,7 @@
 // manager crop / restricted-area editing). Drags update `store.transient`
 // and redraw directly; React is only notified when an action is committed.
 import type { DiagramItem, RestrictedZone, ShapeItem, Tape, TextItem } from '../../shared/types';
+import { reducedMotion } from '../ui/motion';
 import { aabbOverlap, distToSegment, lineEndpoints, pointInPoly, polyAABB, rectPoly, rotatePt, unionAABB, type AABB, type Poly } from '../../shared/geometry';
 import { drawItem, FONT } from './render';
 import { fmtFeet, snapMove, type Guide, type Measure, type SnapMemo } from './snapping';
@@ -40,10 +41,24 @@ const CURSORS: Record<Dir, string> = { n: 'ns-resize', s: 'ns-resize', e: 'ew-re
 const DEG = Math.PI / 180;
 
 export interface EngineCallbacks {
-  onContextMenu: (clientX: number, clientY: number, onItem: boolean) => void;
+  /** `at`: where on the map. `tapeId`: the measurement that was clicked, if any. */
+  onContextMenu: (clientX: number, clientY: number, on: { item: boolean; at: Pt; tapeId?: string }) => void;
   onEditText: (id: string) => void;
   onMeasured: (px: number) => void;
 }
+
+const GLIDE_MS = 260;
+const SLIDE_MS = 200;
+const easeOut = (t: number) => 1 - (1 - Math.min(1, Math.max(0, t))) ** 3;
+
+interface Pose { x: number; y: number; rotation: number; grow?: number }
+const poseOf = (f: { cx: number; cy: number; angle: number }): Pose => ({ x: f.cx, y: f.cy, rotation: f.angle });
+const samePose = (a: Pose, b: Pose) => a.x === b.x && a.y === b.y && a.rotation === b.rotation;
+const between = (a: Pose, b: Pose, e: number): Pose => ({
+  x: a.x + (b.x - a.x) * e, y: a.y + (b.y - a.y) * e,
+  rotation: a.rotation + ((((b.rotation - a.rotation) % 360) + 540) % 360 - 180) * e, // the short way around
+  grow: (a.grow ?? 1) + ((b.grow ?? 1) - (a.grow ?? 1)) * e,
+});
 
 export class CanvasEngine {
   readonly mapCanvas: HTMLCanvasElement;
@@ -119,6 +134,7 @@ export class CanvasEngine {
   }
 
   destroy() {
+    this.stopGlide();
     cancelAnimationFrame(this.raf);
     this.ro.disconnect();
     this.unsub.forEach((u) => u());
@@ -195,6 +211,39 @@ export class CanvasEngine {
     this.scale = ns;
     this.ox = sx - w.x * ns;
     this.oy = sy - w.y * ns;
+    this.viewChanged();
+  }
+
+  // ---- the same moves, but gliding there instead of jumping (for buttons and shortcuts)
+  smoothFit() { this.glide(() => this.fit()); }
+  smoothZoom(factor: number) { this.glide(() => this.zoomAt(factor)); }
+
+  private gliding: { raf: number; to: { scale: number; ox: number; oy: number } } | null = null;
+  private stopGlide() {
+    if (this.gliding) cancelAnimationFrame(this.gliding.raf);
+    this.gliding = null;
+  }
+  private glide(move: () => void) {
+    const view = () => ({ scale: this.scale, ox: this.ox, oy: this.oy });
+    const from = view();
+    if (this.gliding) Object.assign(this, this.gliding.to); // clicked again while moving: carry on from where it was headed
+    this.stopGlide();
+    move();
+    if (reducedMotion()) return;
+    const to = view();
+    Object.assign(this, from);
+    const mid = (v: typeof to) => ({ x: (this.vw / 2 - v.ox) / v.scale, y: (this.vh / 2 - v.oy) / v.scale });
+    const a = mid(from), b = mid(to), t0 = performance.now();
+    const step = () => {
+      const t = Math.min(1, (performance.now() - t0) / GLIDE_MS), e = easeOut(t);
+      if (t >= 1) { this.gliding = null; Object.assign(this, to); this.viewChanged(); return; }
+      this.scale = from.scale * (to.scale / from.scale) ** e;
+      this.ox = this.vw / 2 - (a.x + (b.x - a.x) * e) * this.scale;
+      this.oy = this.vh / 2 - (a.y + (b.y - a.y) * e) * this.scale;
+      this.viewChanged();
+      this.gliding!.raf = requestAnimationFrame(step);
+    };
+    this.gliding = { to, raf: requestAnimationFrame(step) };
     this.viewChanged();
   }
 
@@ -291,6 +340,7 @@ export class CanvasEngine {
   // ------------------------------------------------------------------ pointer
   private onDown(e: PointerEvent) {
     this.canvas.focus({ preventScroll: true });
+    this.stopGlide();
     const p = this.local(e);
     this.pointers.set(e.pointerId, { ...p, type: e.pointerType });
     this.canvas.setPointerCapture(e.pointerId);
@@ -405,7 +455,7 @@ export class CanvasEngine {
         it.longPress = window.setTimeout(() => {
           if (this.it === it) {
             this.it = { kind: 'none' };
-            this.cb.onContextMenu(e.clientX, e.clientY, true);
+            this.cb.onContextMenu(e.clientX, e.clientY, { item: true, at: this.toWorld(p.x, p.y) });
           }
         }, 550);
       }
@@ -851,6 +901,7 @@ export class CanvasEngine {
 
   private onWheel(e: WheelEvent) {
     e.preventDefault();
+    this.stopGlide();
     const p = this.local(e);
     const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 400 : 1;
     const dy = e.deltaY * unit;
@@ -864,7 +915,10 @@ export class CanvasEngine {
     const p = this.local(e);
     const id = this.hitItem(p.x, p.y);
     if (id && !this.store.selection.includes(id)) this.store.select([id]);
-    this.cb.onContextMenu(e.clientX, e.clientY, !!id);
+    const w = this.toWorld(p.x, p.y);
+    const tapeId = id ? undefined : this.store.tapes.find((t) => distToSegment(w, t.a, t.b) * this.scale < 9)?.id;
+    if (!id) this.store.select([]);
+    this.cb.onContextMenu(e.clientX, e.clientY, { item: !!id, at: w, tapeId });
   }
 
   private onDblClick(e: MouseEvent) {
@@ -924,6 +978,50 @@ export class CanvasEngine {
     this.raf = requestAnimationFrame(() => { this.raf = 0; this.draw(); });
   }
 
+  // ---- items slide to their new place after undo, line up, turn, paste…
+  // (never while something is being dragged: then they must stick to the pointer)
+  private seen: Map<string, Pose> | null = null; // where each item was last asked to be
+  private slides = new Map<string, { from: Pose; t0: number }>();
+  private frameNow: EditorStore['frame'] = null;
+  private frameSlide: { from: NonNullable<EditorStore['frame']>; sel: string; t0: number } | null = null;
+  private frameSeen: { f: NonNullable<EditorStore['frame']>; sel: string } | null = null;
+
+  private slideItems(items: DiagramItem[]): DiagramItem[] {
+    const now = performance.now();
+    const still = this.it.kind !== 'none' || this.store.mode !== 'normal' || reducedMotion();
+    if (still) this.slides.clear();
+    const seen = new Map<string, Pose>();
+    const out = items.map((i) => {
+      const to = { x: i.x, y: i.y, rotation: i.rotation }, was = this.seen?.get(i.id);
+      seen.set(i.id, to);
+      if (still || !this.seen) return i;
+      const s = this.slides.get(i.id);
+      if (!was) this.slides.set(i.id, { from: { ...to, grow: 0.8 }, t0: now }); // new: grows into place
+      else if (!samePose(was, to)) this.slides.set(i.id, { from: s ? between(s.from, was, easeOut((now - s.t0) / SLIDE_MS)) : was, t0: now });
+      const mv = this.slides.get(i.id);
+      if (!mv) return i;
+      if (now - mv.t0 >= SLIDE_MS) { this.slides.delete(i.id); return i; }
+      const p = between(mv.from, to, easeOut((now - mv.t0) / SLIDE_MS));
+      return Object.assign({}, i, p);
+    });
+    this.seen = seen;
+    for (const id of this.slides.keys()) if (!seen.has(id)) this.slides.delete(id);
+
+    // the blue selection box travels with them
+    const f = this.store.frame, sel = this.store.selection.join();
+    const old = this.frameSeen;
+    this.frameSeen = f && { f, sel };
+    if (!f || !old || old.sel !== sel || !this.slides.size) this.frameSlide = null;
+    else if (!samePose(poseOf(old.f), poseOf(f))) this.frameSlide = { from: this.frameNow ?? old.f, sel, t0: now };
+    this.frameNow = f;
+    if (f && this.frameSlide) {
+      const e = easeOut((now - this.frameSlide.t0) / SLIDE_MS), g = this.frameSlide.from, p = between(poseOf(g), poseOf(f), e);
+      this.frameNow = { cx: p.x, cy: p.y, angle: p.rotation, w: g.w + (f.w - g.w) * e, h: g.h + (f.h - g.h) * e };
+    }
+    if (this.slides.size) this.schedule();
+    return out;
+  }
+
   private draw() {
     if (!this.vw) return;
     if (this.mapDirty) { this.drawMap(); this.mapDirty = false; }
@@ -935,14 +1033,21 @@ export class CanvasEngine {
     ctx.setTransform(dpr * this.scale, 0, 0, dpr * this.scale, dpr * this.ox, dpr * this.oy);
     ctx.imageSmoothingEnabled = true;
 
-    const items = s.liveItems;
+    const items = this.slideItems(s.liveItems);
     const tl = this.toWorld(-50, -50), br = this.toWorld(this.vw + 50, this.vh + 50);
     const view = { minX: tl.x, minY: tl.y, maxX: br.x, maxY: br.y };
     const mapEdit = s.mode === 'mapEdit';
     if (mapEdit) ctx.globalAlpha = 0.35;
     for (const it of items) {
       if (!aabbOverlap(polyAABB(this.polys(it)), view)) continue; // offscreen culling
+      const grow = (it as { grow?: number }).grow ?? 1;
+      if (grow !== 1) {
+        ctx.save();
+        ctx.translate(it.x * (1 - grow), it.y * (1 - grow));
+        ctx.scale(grow, grow);
+      }
       drawItem(ctx, it, s.lookup, s.ppf, { scale: this.scale, conflict: s.conflicts.has(it.id) });
+      if (grow !== 1) ctx.restore();
     }
     ctx.globalAlpha = 1;
 
@@ -951,7 +1056,7 @@ export class CanvasEngine {
     // ---- screen-space overlay
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     this.handles = mapEdit ? [...this.pendingHandles] : [];
-    if (!mapEdit) this.drawSelection(ctx);
+    if (!mapEdit) this.drawSelection(ctx, items);
     this.drawGuides(ctx);
     const it = this.it;
     if (it.kind === 'marquee') {
@@ -973,7 +1078,7 @@ export class CanvasEngine {
   overlayListener: ((box: AABB | null) => void) | null = null;
 
   private selectionBox(): AABB | null {
-    const s = this.store, f = s.frame;
+    const s = this.store, f = this.frameNow;
     if (!f || !s.selection.length || s.mode !== 'normal' || (this.it.kind !== 'none' && this.it.kind !== 'pending')) return null;
     const pts = rectPoly(f.cx, f.cy, f.w, f.h, f.angle).map((p) => this.toScreen(p.x, p.y));
     // keep clear of the rotate handle too, whichever side it is on
@@ -1086,18 +1191,18 @@ export class CanvasEngine {
     ctx.stroke();
   }
 
-  private drawSelection(ctx: CanvasRenderingContext2D) {
+  private drawSelection(ctx: CanvasRenderingContext2D, items: DiagramItem[]) {
     const s = this.store;
     const blue = '#2f7cf6';
     // hover outline
     if (this.hoverId && !s.selection.includes(this.hoverId) && this.it.kind === 'none') {
-      const item = s.liveItems.find((i) => i.id === this.hoverId);
+      const item = items.find((i) => i.id === this.hoverId);
       if (item) this.outlineItem(ctx, item, 'rgba(47,124,246,0.55)', []);
     }
-    if (!s.selection.length || !s.frame) return;
-    const live = s.liveItems.filter((i) => s.selection.includes(i.id));
+    if (!s.selection.length || !this.frameNow) return;
+    const live = items.filter((i) => s.selection.includes(i.id));
     if (live.length > 1) for (const it of live) this.outlineItem(ctx, it, 'rgba(47,124,246,0.6)', []);
-    const f = s.frame;
+    const f = this.frameNow;
     const corners = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([x, y]) => {
       const o = rotatePt((x * f.w) / 2, (y * f.h) / 2, f.angle);
       return this.toScreen(f.cx + o.x, f.cy + o.y);

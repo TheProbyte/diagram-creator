@@ -1,17 +1,20 @@
 // In-website dialogs (confirm / prompt / alert) and toasts, opened with
 // simple async functions: `if (await confirmDialog({...})) ...`
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Icon } from './Icon';
+import { useFadeOut } from './motion';
 
 export function Modal({ title, children, onClose, footer, width = 460, className = '' }: { title?: ReactNode; children: ReactNode; onClose: () => void; footer?: ReactNode; width?: number; className?: string }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useFadeOut(ref);
   useEffect(() => {
     const k = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.stopPropagation(); onClose(); } };
     window.addEventListener('keydown', k, true);
     return () => window.removeEventListener('keydown', k, true);
   }, [onClose]);
   return (
-    <div className="modal-backdrop" onPointerDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+    <div ref={ref} className="modal-backdrop" onPointerDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
       <div className={`modal ${className}`} style={{ maxWidth: width }} role="dialog" aria-modal="true">
         {title && (
           <div className="modal-head">
@@ -26,7 +29,8 @@ export function Modal({ title, children, onClose, footer, width = 460, className
   );
 }
 
-function mount<T>(render: (done: (v: T) => void) => ReactNode, cancelValue: T): Promise<T> {
+/** Show a dialog from plain code. `render` gets a function that closes it with a result. */
+export function mountDialog<T>(render: (done: (v: T) => void) => ReactNode): Promise<T> {
   return new Promise((resolve) => {
     const host = document.createElement('div');
     document.body.appendChild(host);
@@ -37,12 +41,11 @@ function mount<T>(render: (done: (v: T) => void) => ReactNode, cancelValue: T): 
       resolve(v);
     };
     root.render(<>{render(done)}</>);
-    void cancelValue;
   });
 }
 
 export function confirmDialog(o: { title: string; message: ReactNode; confirm?: string; cancel?: string; danger?: boolean }): Promise<boolean> {
-  return mount<boolean>((done) => (
+  return mountDialog<boolean>((done) => (
     <Modal title={o.title} onClose={() => done(false)}
       footer={<>
         <button className="btn" onClick={() => done(false)}>{o.cancel ?? 'Cancel'}</button>
@@ -50,15 +53,15 @@ export function confirmDialog(o: { title: string; message: ReactNode; confirm?: 
       </>}>
       <div className="dialog-message">{o.message}</div>
     </Modal>
-  ), false);
+  ));
 }
 
 export function alertDialog(o: { title: string; message: ReactNode; ok?: string }): Promise<void> {
-  return mount<void>((done) => (
+  return mountDialog<void>((done) => (
     <Modal title={o.title} onClose={() => done()} footer={<button className="btn btn-primary" autoFocus onClick={() => done()}>{o.ok ?? 'OK'}</button>}>
       <div className="dialog-message">{o.message}</div>
     </Modal>
-  ), undefined);
+  ));
 }
 
 function PromptBody({ o, done }: { o: { title: string; label: string; value?: string; confirm?: string; placeholder?: string }; done: (v: string | null) => void }) {
@@ -81,7 +84,7 @@ function PromptBody({ o, done }: { o: { title: string; label: string; value?: st
 }
 
 export function promptDialog(o: { title: string; label: string; value?: string; confirm?: string; placeholder?: string }): Promise<string | null> {
-  return mount<string | null>((done) => <PromptBody o={o} done={done} />, null);
+  return mountDialog<string | null>((done) => <PromptBody o={o} done={done} />);
 }
 
 // ---------------------------------------------------------------------------
@@ -127,11 +130,12 @@ export type MenuEntry = MenuItem | 'divider';
 
 export function Menu({ x, y, items, onClose, align = 'left' }: { x: number; y: number; items: MenuEntry[]; onClose: () => void; align?: 'left' | 'right' }) {
   const ref = useRef<HTMLDivElement>(null);
+  useFadeOut(ref);
   const [pos, setPos] = useState({ x, y });
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
-    const r = el.getBoundingClientRect();
+    const r = { width: el.offsetWidth, height: el.offsetHeight }; // unaffected by the opening animation
     let nx = align === 'right' ? x - r.width : x;
     let ny = y;
     if (nx + r.width > window.innerWidth - 8) nx = window.innerWidth - r.width - 8;
@@ -164,4 +168,22 @@ export function Menu({ x, y, items, onClose, align = 'left' }: { x: number; y: n
         ))}
     </div>
   );
+}
+
+// One menu can be open at a time, from anywhere: `showMenu(x, y, items)`.
+type OpenMenu = { key: number; x: number; y: number; items: MenuEntry[]; align?: 'left' | 'right' };
+let openMenu: (m: OpenMenu | null) => void = () => {};
+let menuKey = 0;
+export function showMenu(x: number, y: number, items: MenuEntry[], align?: 'left' | 'right') {
+  openMenu({ key: ++menuKey, x, y, items, align });
+}
+/** Open a menu under a button, lined up with its left or right edge. */
+export function menuUnder(el: Element, items: MenuEntry[], align: 'left' | 'right' = 'left') {
+  const r = el.getBoundingClientRect();
+  showMenu(align === 'right' ? r.right : r.left, r.bottom + 6, items, align);
+}
+export function MenuHost() {
+  const [m, setM] = useState<OpenMenu | null>(null);
+  useEffect(() => { openMenu = setM; return () => { openMenu = () => {}; }; }, []);
+  return m && <Menu key={m.key} x={m.x} y={m.y} align={m.align} items={m.items} onClose={() => setM((now) => (now?.key === m.key ? null : now))} />;
 }

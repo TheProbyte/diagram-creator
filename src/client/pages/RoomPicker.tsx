@@ -1,19 +1,19 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { User } from '../../shared/types';
-import { emptyEvent } from '../../shared/types';
 import { LOCATION_TREE, ROOMS, findNode, type LocationNode } from '../../shared/locations';
 import { api } from '../api';
 import { navigate } from '../router';
 import { AppHeader } from '../ui/AppHeader';
 import { Icon } from '../ui/Icon';
-import { toast } from '../ui/dialogs';
+import { showMenu, toast } from '../ui/dialogs';
+import { useKeys } from '../ui/keys';
+import { openReport } from '../ui/ReportDialog';
 
 type Avail = Record<string, { available: boolean; thumbUrl: string | null }>;
 
 export function RoomPicker({ user, onSignOut, at }: { user: User; onSignOut: () => void; at: string | null }) {
   const [avail, setAvail] = useState<Avail | null>(null);
   const [q, setQ] = useState('');
-  const [busy, setBusy] = useState<string | null>(null);
   useEffect(() => { api.locations().then((r) => setAvail(r.locations)).catch((e) => toast(e.message, 'error')); }, []);
 
   const node = at ? findNode(at) : null;
@@ -35,19 +35,10 @@ export function RoomPicker({ user, onSignOut, at }: { user: User; onSignOut: () 
   const results = q.trim() ? ROOMS.filter((r) => [...r.path, r.name].join(' ').toLowerCase().includes(q.trim().toLowerCase())) : null;
   const isManager = user.role === 'manager';
 
-  const choose = async (roomId: string) => {
-    if (busy) return;
-    const a = avail?.[roomId];
-    if (!a?.available && !isManager) return;
-    setBusy(roomId);
-    try {
-      const { diagram } = await api.createDiagram({ locationId: roomId, event: emptyEvent() });
-      navigate(`/d/${diagram.id}`, true);
-    } catch (e: any) {
-      toast(e.message, 'error');
-      setBusy(null);
-    }
-  };
+  // Just opens the room. It becomes one of My Diagrams once something is changed.
+  const choose = (roomId: string) => navigate(`/new/${roomId}`);
+  const search = useRef<HTMLInputElement>(null);
+  useKeys({ '/': () => search.current?.focus() });
 
   const countRooms = (n: LocationNode): { total: number; ready: number } => {
     if (!n.children) return { total: 1, ready: avail?.[n.id]?.available ? 1 : 0 };
@@ -59,11 +50,17 @@ export function RoomPicker({ user, onSignOut, at }: { user: User; onSignOut: () 
     const ready = !!a?.available;
     const disabled = !avail || (!ready && !isManager);
     return (
-      <button key={id} className={`card room-card ${ready ? '' : 'unavailable'}`} disabled={disabled} onClick={() => choose(id)}>
+      <button key={id} className={`card room-card ${ready ? '' : 'unavailable'}`} disabled={disabled} onClick={() => choose(id)}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          showMenu(e.clientX, e.clientY, [
+            { label: 'New diagram here', icon: 'plus', onSelect: () => choose(id) },
+            { label: 'Report a wrong measurement…', icon: 'ruler', onSelect: () => openReport({ kind: 'measurement', locationId: id }) },
+          ]);
+        }}>
         <div className="thumb">
           {a?.thumbUrl ? <img src={a.thumbUrl} alt="" loading="lazy" /> : <Icon name="map" size={30} />}
           {!ready && avail && <span className="thumb-badge">Map coming soon</span>}
-          {busy === id && <span className="thumb-badge">Opening…</span>}
         </div>
         <div className="card-body">
           <h3 className="card-title">{name}</h3>
@@ -96,7 +93,7 @@ export function RoomPicker({ user, onSignOut, at }: { user: User; onSignOut: () 
           </div>
           <div className="search-box wide">
             <Icon name="search" size={18} />
-            <input className="input" placeholder="Search all rooms (e.g. G3, Peace, Lobby)" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search rooms" />
+            <input ref={search} className="input" type="search" placeholder="Search all rooms (e.g. G3, Peace, Lobby)" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search rooms" />
           </div>
         </div>
 
@@ -106,7 +103,7 @@ export function RoomPicker({ user, onSignOut, at }: { user: User; onSignOut: () 
             <div className="grid">{results.map((r) => roomCard(r.id, r.name, r.path.join(' · ')))}</div>
           </>
         ) : (
-          <div className="grid">
+          <div className="grid" key={at ?? 'top'}>
             {at && (
               <button className="card back-card" onClick={() => navigate(crumbs.length > 1 ? `/new?at=${crumbs[crumbs.length - 2].id}` : '/new')}>
                 <Icon name="back" size={28} />

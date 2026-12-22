@@ -2,7 +2,9 @@ import { useEffect, useMemo, useState } from 'react';
 import type { ResourceDef, ShapeItem, TextItem } from '../../shared/types';
 import { resourceCost } from '../../shared/geometry';
 import { Icon } from '../ui/Icon';
-import { Menu } from '../ui/dialogs';
+import { menuUnder, showMenu } from '../ui/dialogs';
+import { EaseHeight, Reveal } from '../ui/motion';
+import { openReport } from '../ui/ReportDialog';
 import { NumberSlider } from '../ui/NumberSlider';
 import { resourcePreview } from './render';
 import type { EditorStore } from './store';
@@ -17,36 +19,32 @@ export function Sidebar({ store, ctl, isManager }: { store: EditorStore; ctl: Ed
   return (
     <div className="sidebar-inner">
       <AddSection store={store} ctl={ctl} />
-      {sel.length > 0 ? <SelectionSettings store={store} ctl={ctl} isManager={isManager} /> : <EventCard store={store} ctl={ctl} />}
+      <EaseHeight>{sel.length > 0 ? <SelectionSettings key="sel" store={store} ctl={ctl} isManager={isManager} /> : <EventCard key="event" store={store} ctl={ctl} />}</EaseHeight>
       <ResourceGrid store={store} ctl={ctl} isManager={isManager} />
     </div>
   );
 }
 
 function AddSection({ store, ctl }: { store: EditorStore; ctl: EditorController }) {
-  const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   return (
     <section className="side-section">
       <h3 className="side-title">Add</h3>
       <div className="add-row">
-        <button className="btn add-btn" onClick={() => { const id = store.addText(); ctl.editText(id); }}>
+        <button className="btn add-btn" title="Add text (T)" onClick={() => { const id = store.addText(); ctl.editText(id); }}>
           <Icon name="text" size={18} /> Text
         </button>
-        <button className="btn add-btn" onClick={(e) => { const r = e.currentTarget.getBoundingClientRect(); setMenu({ x: r.left, y: r.bottom + 6 }); }}>
+        <button className="btn add-btn" onClick={(e) => menuUnder(e.currentTarget, [
+          { label: 'Rectangle', icon: 'square', shortcut: 'R', onSelect: () => store.addShape('rect') },
+          { label: 'Circle', icon: 'circle', shortcut: 'C', onSelect: () => store.addShape('ellipse') },
+          { label: 'Triangle', icon: 'triangle', onSelect: () => store.addShape('triangle') },
+          { label: 'Line', icon: 'line', shortcut: 'L', onSelect: () => store.addShape('line') },
+        ])}>
           <Icon name="shapes" size={18} /> Shape
         </button>
-        <button className="btn add-btn" title="Add rows of chairs or tables, evenly spaced" onClick={() => ctl.makeRows()}>
+        <button className="btn add-btn" title="Add rows of chairs or tables, evenly spaced (W)" onClick={() => ctl.makeRows()}>
           <Icon name="rows" size={18} /> Rows
         </button>
       </div>
-      {menu && (
-        <Menu x={menu.x} y={menu.y} onClose={() => setMenu(null)} items={[
-          { label: 'Rectangle', icon: 'square', onSelect: () => store.addShape('rect') },
-          { label: 'Circle', icon: 'circle', onSelect: () => store.addShape('ellipse') },
-          { label: 'Triangle', icon: 'triangle', onSelect: () => store.addShape('triangle') },
-          { label: 'Line', icon: 'line', onSelect: () => store.addShape('line') },
-        ]} />
-      )}
     </section>
   );
 }
@@ -99,9 +97,9 @@ function SelectionSettings({ store, ctl, isManager }: { store: EditorStore; ctl:
       {single?.type === 'resource' && <ResourceInfo store={store} def={store.lookup(single.resourceId)} />}
 
       <button className="more-toggle" aria-expanded={more} onClick={() => setMore(!more)}>
-        <Icon name={more ? 'chevronDown' : 'chevronRight'} size={16} /> More options
+        <Icon name="chevronRight" size={16} /> More options
       </button>
-      {more && (
+      <Reveal open={more}>
         <div className="more-body">
           {f && (single?.type !== 'shape' || single.shape !== 'line') && (
             <div className="field-row">
@@ -127,7 +125,7 @@ function SelectionSettings({ store, ctl, isManager }: { store: EditorStore; ctl:
             </button>
           )}
         </div>
-      )}
+      </Reveal>
     </section>
   );
 }
@@ -246,6 +244,7 @@ function ResourceGrid({ store, ctl, isManager }: { store: EditorStore; ctl: Edit
   const usage = store.usage;
   const resources = store.room.resources;
   const [q, setQ] = useState('');
+  const mine = (id: string) => store.items.filter((i) => i.type === 'resource' && i.resourceId === id && !i.locked).map((i) => i.id);
   const shown = useMemo(() => resources.filter((r) => r.name.toLowerCase().includes(q.trim().toLowerCase())), [resources, q]);
   return (
     <section className="side-section">
@@ -253,7 +252,7 @@ function ResourceGrid({ store, ctl, isManager }: { store: EditorStore; ctl: Edit
       {resources.length > 8 && (
         <div className="search-box sm">
           <Icon name="search" size={16} />
-          <input className="input input-sm" placeholder="Find furniture" value={q} onChange={(e) => setQ(e.target.value)} />
+          <input className="input input-sm find-furniture" type="search" placeholder="Find furniture" title="Find furniture (/)" value={q} onChange={(e) => setQ(e.target.value)} />
         </div>
       )}
       <div className="res-grid">
@@ -265,8 +264,19 @@ function ResourceGrid({ store, ctl, isManager }: { store: EditorStore; ctl: Edit
           return (
             <button key={r.id} className="res-card" disabled={avail <= 0} draggable={avail > 0}
               onDragStart={(e) => { e.dataTransfer.setData('text/x-np-resource', r.id); e.dataTransfer.effectAllowed = 'copy'; }}
-              onClick={() => store.addResource(r.id)} title={`Add ${r.name}`}>
-              <img src={resourcePreview(r, store.lookup)} alt="" width={34} height={34} draggable={false} />
+              onClick={() => store.addResource(r.id)} title={`Add ${r.name}`}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                showMenu(e.clientX, e.clientY, [
+                  { label: 'Add to the room', icon: 'plus', disabled: avail <= 0, onSelect: () => store.addResource(r.id) },
+                  { label: 'Make rows of these…', icon: 'rows', disabled: avail <= 0, onSelect: () => ctl.makeRows(r.id) },
+                  { label: 'Select all of these', icon: 'pointer', disabled: !mine(r.id).length, onSelect: () => store.select(mine(r.id)) },
+                  'divider',
+                  ...(isManager ? [{ label: 'Change this item for the room…', icon: 'sliders' as const, onSelect: () => ctl.startResourceEdit(r.id) }] : []),
+                  { label: 'Report wrong size…', icon: 'flag', onSelect: () => openReport({ kind: 'measurement', locationId: store.room.locationId, message: `${r.name}: ` }) },
+                ]);
+              }}>
+              <span className="res-pic"><img src={resourcePreview(r, store.lookup)} alt="" width={34} height={34} draggable={false} /></span>
               <span className="res-text">
                 <span className="res-name">{r.name}</span>
                 {count && <span className={`res-count ${avail <= 0 ? 'out' : ''}`}>{count}</span>}

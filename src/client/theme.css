@@ -59,6 +59,8 @@
   --selection: #2f7cf6;     /* canvas selection outline + guides */
   --guide: #e8497a;         /* alignment guides + spacing labels */
   --canvas-bg: #e9e7e1;     /* area around the floor plan */
+  --paper: #f4f3ef;         /* behind pictures of furniture and rooms */
+  --hero: linear-gradient(120deg, #e3eee8 0%, #f0efe6 100%); /* band at the top of My Diagrams */
 
   --shadow-sm: 0 1px 2px rgba(30, 28, 22, 0.06);
   --shadow-md: 0 4px 16px rgba(30, 28, 22, 0.08);
@@ -89,6 +91,8 @@
   --selection: #4c92ff;
   --guide: #ff5c8f;
   --canvas-bg: #101010;
+  --paper: #faf6ee;         /* stays light, so dark furniture is easy to see */
+  --hero: linear-gradient(120deg, #15211b 0%, #171716 100%);
 
   --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.5);
   --shadow-md: 0 4px 16px rgba(0, 0, 0, 0.5);

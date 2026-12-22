@@ -51,12 +51,12 @@ export function FloatingToolbar({ store, engine, hidden, mod, onMore, onArrange 
         <Btn icon="unlock" label="Unlock" title="Unlock so it can be moved again" onClick={() => store.toggleLock()} />
       ) : <>
         <Btn icon="copy" label="Duplicate" title={`Duplicate (${mod}D), or hold Alt and drag`} onClick={() => store.duplicate()} />
-        <Btn icon="rotate" label="Turn" title="Turn a quarter turn (90°)" onClick={() => store.rotateSelectionTo(((store.frame?.angle ?? 0) + 90) % 360)} />
+        <Btn icon="rotate" label="Turn" title="Turn a quarter turn (Q)" onClick={() => store.turnSelection()} />
         {sel > 1 && <Btn icon={store.selectionIsGroup ? 'ungroup' : 'group'} label={store.selectionIsGroup ? 'Ungroup' : 'Group'}
           title={store.selectionIsGroup ? `Ungroup, to move pieces one by one (${mod}G)` : `Group, so they move together (${mod}G)`} onClick={() => store.toggleGroup()} />}
         {store.selectionUnits.length > 1
           ? <Btn icon="alignCenterX" label="Line up" title="Line up or space evenly" onClick={at(onArrange)} />
-          : <Btn icon="lock" label="Lock" title="Lock in place so it can't be bumped" onClick={() => store.toggleLock()} />}
+          : <Btn icon="lock" label="Lock" title="Lock in place so it can't be bumped (K)" onClick={() => store.toggleLock()} />}
         <Btn icon="trash" label="Delete" title="Delete (Del)" danger onClick={() => store.deleteSelection()} />
         <Btn icon="more" label="More" title="More options" onClick={at(onMore)} />
       </>}

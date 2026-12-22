@@ -1,11 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { Diagram, RoomData, TextItem, User } from '../../shared/types';
-import { roomLabel } from '../../shared/locations';
+import { emptyEvent } from '../../shared/types';
+import { ROOMS_BY_ID, roomLabel } from '../../shared/locations';
 import { api, ApiError } from '../api';
 import { navigate, setNavigationGuard } from '../router';
 import { Icon, type IconName } from '../ui/Icon';
-import { Menu, Modal, toast, type MenuEntry } from '../ui/dialogs';
-import { CanvasEngine } from './engine';
+import { menuUnder, Modal, showMenu, toast, type MenuEntry } from '../ui/dialogs';
+import { isCovered, isTyping, MOD } from '../ui/keys';
+import { openReport } from '../ui/ReportDialog';
+import { menuTaken, settingsItems } from '../ui/siteMenu';
+import { CanvasEngine, type EngineCallbacks } from './engine';
 import { EditorController } from './controller';
 import { EventDialog, ExportFlow } from './ExportFlow';
 import { loadImage, renderThumb, resourceSummary } from './sheet';
@@ -15,16 +19,20 @@ import { RowsDialog } from './RowsDialog';
 import { EditorStore } from './store';
 import { FONT, measureText } from './render';
 
-const isMac = /Mac|iPhone|iPad/.test(navigator.platform);
-const MOD = isMac ? '⌘' : 'Ctrl+';
-
-export function EditorPage({ id, user }: { id: string; user: User }) {
+/** Opens a saved diagram (`id`), or a blank one for a room (`newRoom`) that isn't saved until something changes. */
+export function EditorPage({ id, newRoom, user }: { id?: string; newRoom?: string; user: User }) {
+  const created = useRef<string | null>(null); // our own new diagram, once it has been saved
   const [state, setState] = useState<{ diagram: Diagram; room: RoomData; image: HTMLImageElement | null } | { error: string } | null>(null);
   useEffect(() => {
+    if (id && id === created.current) return; // the blank diagram just got its own address; keep going
     let alive = true;
+    setState(null);
     (async () => {
       try {
-        const { diagram } = await api.diagram(id);
+        const diagram: Diagram = id ? (await api.diagram(id)).diagram : {
+          id: '', ownerId: user.id, name: `${ROOMS_BY_ID.get(newRoom!)?.name ?? 'Room'} setup`, locationId: newRoom!, eventDate: null,
+          version: 0, createdAt: 0, updatedAt: 0, thumbVersion: 0, event: emptyEvent(), doc: { items: [], resourceSnapshots: {} },
+        };
         const room = await api.room(diagram.locationId);
         const image = room.map.imageUrl ? await loadImage(room.map.imageUrl).catch(() => null) : null;
         await document.fonts?.load(`700 16px ${FONT}`).catch(() => {});
@@ -34,7 +42,7 @@ export function EditorPage({ id, user }: { id: string; user: User }) {
       }
     })();
     return () => { alive = false; };
-  }, [id]);
+  }, [id, newRoom, user.id]);
 
   if (!state) return <div className="page-center"><div className="spinner" /><p className="muted">Opening diagram…</p></div>;
   if ('error' in state) return (
@@ -43,19 +51,15 @@ export function EditorPage({ id, user }: { id: string; user: User }) {
       <button className="btn btn-primary" onClick={() => navigate('/')}>Back to My Diagrams</button>
     </div>
   );
-  return <EditorView key={state.diagram.id} diagram={state.diagram} room={state.room} image={state.image} user={user} />;
+  return <EditorView key={state.diagram.id || state.diagram.locationId} diagram={state.diagram} room={state.room} image={state.image} user={user}
+    onCreated={(newId) => { created.current = newId; navigate(`/d/${newId}`, true); }} />;
 }
 
 function useStore(store: EditorStore) {
   return useSyncExternalStore(store.subscribe, store.getRev);
 }
 
-function isTyping(t: EventTarget | null) {
-  const el = t as HTMLElement | null;
-  return !!el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable);
-}
-
-function EditorView({ diagram, room, image: initialImage, user }: { diagram: Diagram; room: RoomData; image: HTMLImageElement | null; user: User }) {
+function EditorView({ diagram, room, image: initialImage, user, onCreated }: { diagram: Diagram; room: RoomData; image: HTMLImageElement | null; user: User; onCreated: (id: string) => void }) {
   const isManager = user.role === 'manager';
   const store = useMemo(() => new EditorStore({ id: diagram.id, name: diagram.name, event: diagram.event, doc: diagram.doc, version: diagram.version, room }), [diagram, room]);
   useStore(store);
@@ -63,21 +67,20 @@ function EditorView({ diagram, room, image: initialImage, user }: { diagram: Dia
   const engineRef = useRef<CanvasEngine | null>(null);
   const [image, setImage] = useState(initialImage);
   const [zoom, setZoom] = useState(100);
-  const [menu, setMenu] = useState<{ x: number; y: number; onItem: boolean } | null>(null);
-  const [overflow, setOverflow] = useState<{ x: number; y: number } | null>(null);
+  // the engine is made once, but the menus should always be this render's
+  const menus = useRef<{ canvas: EngineCallbacks['onContextMenu'] }>({ canvas: () => {} });
   const [editingText, setEditingText] = useState<string | null>(null);
   const [eventOpen, setEventOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(() => new URLSearchParams(location.search).has('export'));
   const [drawer, setDrawer] = useState(false);
   const [conflictOpen, setConflictOpen] = useState(false);
-  const [arrange, setArrange] = useState<{ x: number; y: number } | null>(null);
-  const [rowsOpen, setRowsOpen] = useState(false);
+  const [rowsOpen, setRowsOpen] = useState<{ id?: string } | null>(null);
   const [engineReady, setEngineReady] = useState<CanvasEngine | null>(null);
 
   const ctl = useMemo(() => new EditorController(store, {
     editEvent: () => setEventOpen(true),
     editText: (id) => setEditingText(id),
-    makeRows: () => { setDrawer(false); setRowsOpen(true); },
+    makeRows: (id) => { setDrawer(false); setRowsOpen({ id }); },
     setImage: (img) => { setImage(img); engineRef.current?.setImage(img); },
   }), [store]);
 
@@ -85,7 +88,7 @@ function EditorView({ diagram, room, image: initialImage, user }: { diagram: Dia
   useEffect(() => {
     const host = hostRef.current!;
     const engine = new CanvasEngine(host, store, initialImage, {
-      onContextMenu: (x, y, onItem) => setMenu({ x, y, onItem }),
+      onContextMenu: (x, y, on) => menus.current.canvas(x, y, on),
       onEditText: (id) => setEditingText(id),
       onMeasured: (px) => ctl.onMeasured(px),
     });
@@ -101,6 +104,8 @@ function EditorView({ diagram, room, image: initialImage, user }: { diagram: Dia
   }, [store, ctl, initialImage]);
 
   // ---- autosave
+  const alive = useRef(true);
+  useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
   const saver = useRef({ timer: 0, inflight: false, again: false, changes: 0, lastThumb: 0, retry: 3000 });
   const doSave = useCallback(async (force = false): Promise<boolean> => {
     const sv = saver.current;
@@ -113,8 +118,15 @@ function EditorView({ diagram, room, image: initialImage, user }: { diagram: Dia
     store.saveState = 'saving';
     store.emit();
     try {
-      const r = await api.saveDiagram(store.diagramId, { name: store.name, event: store.event, doc: store.buildDoc(), version: store.version, force });
-      store.version = r.version;
+      const work = { name: store.name, event: store.event, doc: store.buildDoc() };
+      if (store.diagramId) store.version = (await api.saveDiagram(store.diagramId, { ...work, version: store.version, force })).version;
+      else {
+        const d = (await api.createDiagram({ ...work, locationId: store.room.locationId })).diagram;
+        store.diagramId = d.id;
+        store.version = d.version;
+        if (alive.current) onCreated(d.id);
+        else window.dispatchEvent(new Event('np:diagrams')); // already back on My Diagrams: show it there
+      }
       sv.retry = 3000;
       store.saveState = sv.changes === startChanges ? 'saved' : 'dirty';
       store.emit();
@@ -142,6 +154,7 @@ function EditorView({ diagram, room, image: initialImage, user }: { diagram: Dia
   }, [store]);
 
   const uploadThumb = useCallback(async () => {
+    if (!store.diagramId) return; // nothing was changed, so nothing was saved
     try {
       const blob = await renderThumb({ items: store.items, lookup: store.lookup, ppf: store.ppf, map: store.map, image: engineImage() });
       if (blob) await api.saveThumb(store.diagramId, blob);
@@ -171,6 +184,7 @@ function EditorView({ diagram, room, image: initialImage, user }: { diagram: Dia
       window.removeEventListener('beforeunload', unload);
       setNavigationGuard(null);
       clearTimeout(saver.current.timer);
+      if (store.saveState === 'dirty') void doSave(); // left with the browser's Back button
     };
   }, [store, schedule, doSave]);
 
@@ -192,7 +206,9 @@ function EditorView({ diagram, room, image: initialImage, user }: { diagram: Dia
   // ---- keyboard shortcuts
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (isTyping(e.target) || document.querySelector('.modal-backdrop, .lightbox')) return;
+      if (isTyping(e.target) || isCovered()) return;
+      const eng = engineRef.current;
+      if (!eng) return;
       const mod = e.ctrlKey || e.metaKey;
       const k = e.key;
       const s = store;
@@ -207,7 +223,6 @@ function EditorView({ diagram, room, image: initialImage, user }: { diagram: Dia
       if (mod && k.toLowerCase() === 'y') { handled(); if (s.mode === 'normal') s.redo(); return; }
       if (k === 'Escape') {
         handled();
-        setMenu(null);
         if (s.mode === 'resourceEdit') ctl.exitResourceEdit();
         else if (s.tool === 'measure') s.setTool('select');
         else s.select([]);
@@ -219,9 +234,24 @@ function EditorView({ diagram, room, image: initialImage, user }: { diagram: Dia
       if (mod && k.toLowerCase() === 'v') { handled(); s.paste(); return; }
       if (mod && k.toLowerCase() === 'd') { handled(); s.duplicate(); return; }
       if (mod && k.toLowerCase() === 'g') { handled(); s.toggleGroup(); return; }
-      if (mod && k.toLowerCase() === 'a') { handled(); s.select(s.items.filter((i) => !i.locked).map((i) => i.id)); return; }
-      if (!mod && k.toLowerCase() === 'm') { handled(); s.setTool(s.tool === 'measure' ? 'select' : 'measure'); return; }
+      if (mod && k.toLowerCase() === 'a') { handled(); s.selectAll(); return; }
+      if (mod && k === '0') { handled(); eng.smoothFit(); return; }
+      if (mod && k.toLowerCase() === 'p') { handled(); setExportOpen(true); return; }
+      if (!mod && !e.altKey) {
+        const tools: Record<string, () => void> = {
+          v: () => s.setTool('select'), h: () => s.setTool('pan'), m: () => s.setTool(s.tool === 'measure' ? 'select' : 'measure'),
+          w: () => ctl.makeRows(),
+          t: () => ctl.editText(s.addText()), r: () => s.addShape('rect'), c: () => s.addShape('ellipse'), l: () => s.addShape('line'),
+          z: () => eng.smoothZoom(e.shiftKey ? 0.7 : 1.4), f: () => eng.smoothFit(),
+          s: () => { s.toggleSnap(); toast(s.snapEnabled ? 'Snapping is on' : 'Snapping is off', 'info', 1500); },
+          '/': () => { setDrawer(true); document.querySelector<HTMLInputElement>('.find-furniture')?.focus(); },
+        };
+        const go = tools[k.toLowerCase()];
+        if (go) { handled(); if (!e.repeat || k.toLowerCase() === 'z') go(); return; }
+      }
       if (!s.selection.length) return;
+      if (!mod && !e.altKey && !e.repeat && k.toLowerCase() === 'q') { handled(); s.turnSelection(); return; }
+      if (!mod && !e.altKey && !e.repeat && k.toLowerCase() === 'k') { handled(); s.toggleLock(); return; }
       if (k === 'Delete' || k === 'Backspace') { handled(); s.deleteSelection(); return; }
       if (k.startsWith('Arrow')) {
         handled();
@@ -233,8 +263,8 @@ function EditorView({ diagram, room, image: initialImage, user }: { diagram: Dia
       }
       if (mod && (k === '-' || k === '_')) { handled(); s.layerExtreme(-1); return; }
       if (mod && (k === '+' || k === '=')) { handled(); s.layerExtreme(1); return; }
-      if (!mod && (k === '-' || k === '_')) { handled(); s.layerStep(-1); return; }
-      if (!mod && (k === '+' || k === '=')) { handled(); s.layerStep(1); return; }
+      if (!mod && (k === '-' || k === '_' || k === '[')) { handled(); s.layerStep(-1); return; }
+      if (!mod && (k === '+' || k === '=' || k === ']')) { handled(); s.layerStep(1); return; }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
@@ -254,39 +284,88 @@ function EditorView({ diagram, room, image: initialImage, user }: { diagram: Dia
   const sel = s.selection.length;
   const mapEdit = s.mode === 'mapEdit';
   const normal = s.mode === 'normal';
-  const contextItems: MenuEntry[] = menu?.onItem ? [
-    ...(s.selectionLocked ? [{ label: 'Unlock', icon: 'unlock' as IconName, onSelect: () => s.toggleLock() }] : [{ label: 'Lock in place', icon: 'lock' as IconName, onSelect: () => s.toggleLock() }]),
-    ...(s.selectionUnits.length > 1 && !s.selectionLocked ? [{ label: 'Line up or space evenly…', icon: 'alignCenterX' as IconName, onSelect: () => setArrange({ x: menu.x, y: menu.y }) }] : []),
-    'divider',
-    { label: 'Duplicate', icon: 'copy', shortcut: `${MOD}D`, onSelect: () => s.duplicate() },
-    { label: 'Copy', icon: 'copy', shortcut: `${MOD}C`, onSelect: () => s.copy() },
-    { label: 'Delete', icon: 'trash', shortcut: 'Del', danger: true, onSelect: () => s.deleteSelection() },
-    'divider',
-    ...(s.selectionIsGroup ? [{ label: 'Ungroup Resources', icon: 'ungroup' as IconName, shortcut: `${MOD}G`, onSelect: () => s.toggleGroup() }]
-      : sel > 1 ? [{ label: 'Group Resources', icon: 'group' as IconName, shortcut: `${MOD}G`, onSelect: () => s.toggleGroup() }] : []),
-    { label: 'Bring Forward', icon: 'layersUp', shortcut: '+', onSelect: () => s.layerStep(1) },
-    { label: 'Send Backward', icon: 'layersDown', shortcut: '−', onSelect: () => s.layerStep(-1) },
-    { label: 'Bring to Front', icon: 'toFront', shortcut: `${MOD}+`, onSelect: () => s.layerExtreme(1) },
-    { label: 'Send to Back', icon: 'toBack', shortcut: `${MOD}−`, onSelect: () => s.layerExtreme(-1) },
-  ] : [
-    { label: 'Paste', icon: 'copy', shortcut: `${MOD}V`, onSelect: () => s.paste() },
-    { label: 'Select all', icon: 'pointer', shortcut: `${MOD}A`, onSelect: () => s.select(s.items.filter((i) => !i.locked).map((i) => i.id)) },
+  const eng = engineRef.current;
+  const report = (message?: string) => openReport({ kind: 'measurement', locationId: room.locationId, message });
+
+  /** Right-click (or More) on selected furniture, text or shapes. */
+  const itemMenu = (x: number, y: number): MenuEntry[] => {
+    // read right now: the right-click itself may have just selected this item
+    const picked = s.selectedItems, one = picked.length === 1 ? picked[0] : null;
+    const oneDef = one?.type === 'resource' ? s.lookup(one.resourceId) : undefined;
+    return [
+    ...(s.selectionLocked ? [] : [
+      { label: 'Duplicate', icon: 'copy' as const, shortcut: `${MOD}D`, onSelect: () => s.duplicate() },
+      { label: 'Copy', icon: 'copy' as const, shortcut: `${MOD}C`, onSelect: () => s.copy() },
+      { label: 'Turn a quarter turn', icon: 'rotate' as const, shortcut: 'Q', onSelect: () => s.turnSelection() },
+      ...(one?.type === 'text' ? [{ label: 'Edit words', icon: 'edit' as const, onSelect: () => ctl.editText(one.id) }] : []),
+      ...(oneDef ? [{ label: 'Make rows of these…', icon: 'rows' as const, onSelect: () => ctl.makeRows(oneDef.id) }] : []),
+      ...(s.selectionUnits.length > 1 ? [{ label: 'Line up or space evenly…', icon: 'alignCenterX' as const, onSelect: () => showMenu(x, y, arrangeMenu(s)) }] : []),
+      ...(s.selectionIsGroup || picked.length > 1 ? [{ label: s.selectionIsGroup ? 'Ungroup' : 'Group together', icon: s.selectionIsGroup ? 'ungroup' as const : 'group' as const, shortcut: `${MOD}G`, onSelect: () => s.toggleGroup() }] : []),
+    ]),
+    { label: s.selectionLocked ? 'Unlock' : 'Lock in place', icon: s.selectionLocked ? 'unlock' : 'lock', shortcut: 'K', onSelect: () => s.toggleLock() },
+    ...(s.selectionLocked ? [] : [
+      'divider' as const,
+      { label: 'Bring forward', icon: 'layersUp' as const, shortcut: ']', onSelect: () => s.layerStep(1) },
+      { label: 'Send backward', icon: 'layersDown' as const, shortcut: '[', onSelect: () => s.layerStep(-1) },
+      { label: 'Bring to front', icon: 'toFront' as const, shortcut: `${MOD}+`, onSelect: () => s.layerExtreme(1) },
+      { label: 'Send to back', icon: 'toBack' as const, shortcut: `${MOD}−`, onSelect: () => s.layerExtreme(-1) },
+    ]),
+    ...(oneDef ? [
+      'divider' as const,
+      ...(isManager && s.resourceById.has(oneDef.id) ? [{ label: 'Change this item for the room…', icon: 'sliders' as const, onSelect: () => ctl.startResourceEdit(oneDef.id) }] : []),
+      { label: 'Report wrong size…', icon: 'flag' as const, onSelect: () => report(`${oneDef.name}: `) },
+    ] : []),
+    ...(s.selectionLocked ? [] : ['divider' as const, { label: 'Delete', icon: 'trash' as const, shortcut: 'Del', danger: true, onSelect: () => s.deleteSelection() }]),
+    ];
+  };
+
+  const viewItems = (): MenuEntry[] => [
+    { label: 'Fit the whole room', icon: 'fit', shortcut: 'F', onSelect: () => eng?.smoothFit() },
+    { label: s.snapEnabled ? 'Turn snapping off' : 'Turn snapping on', icon: 'magnet', shortcut: 'S', onSelect: () => s.toggleSnap() },
   ];
 
-  const eng = engineRef.current;
-  const overflowItems: MenuEntry[] = [
-    { label: 'Zoom in', icon: 'zoomIn', onSelect: () => eng?.zoomAt(1.25) },
-    { label: 'Zoom out', icon: 'zoomOut', onSelect: () => eng?.zoomAt(0.8) },
-    { label: 'Fit to screen', icon: 'fit', onSelect: () => eng?.fit() },
-    { label: 'Measure a distance', icon: 'measure', onSelect: () => s.setTool('measure') },
-    { label: s.snapEnabled ? 'Turn snapping off' : 'Turn snapping on', icon: 'magnet', onSelect: () => { s.snapEnabled = !s.snapEnabled; s.emit(); } },
+  /** Right-click on the room itself. New things go right where you clicked. */
+  const roomMenu = (at: { x: number; y: number }, tapeId?: string): MenuEntry[] => [
+    ...(tapeId ? [
+      { label: 'Delete this measurement', icon: 'trash' as const, danger: true, onSelect: () => s.setTapes(s.tapes.filter((t) => t.id !== tapeId)) },
+      { label: 'Clear all measurements', icon: 'measure' as const, onSelect: () => s.setTapes([]) },
+      'divider' as const,
+    ] : []),
+    { label: 'Paste here', icon: 'copy', shortcut: `${MOD}V`, disabled: !s.canPaste, onSelect: () => s.paste(undefined, 'paste', at) },
+    { label: 'Add text here', icon: 'text', onSelect: () => ctl.editText(s.addText(at)) },
+    { label: 'Add a rectangle here', icon: 'square', onSelect: () => s.addShape('rect', at) },
+    { label: 'Make rows…', icon: 'rows', shortcut: 'W', onSelect: () => ctl.makeRows() },
+    { label: 'Measure a distance', icon: 'measure', shortcut: 'M', onSelect: () => s.setTool('measure') },
     'divider',
-    { label: 'Event details', icon: 'calendar', onSelect: () => setEventOpen(true) },
-    ...(isManager && normal ? [{ label: 'Edit room map', icon: 'map' as IconName, onSelect: () => ctl.enterMapEdit() }] : []),
+    { label: 'Select all', icon: 'pointer', shortcut: `${MOD}A`, disabled: !s.items.length, onSelect: () => s.selectAll() },
+    ...viewItems(),
+    'divider',
+    { label: 'Report a wrong measurement…', icon: 'flag', onSelect: () => report() },
+  ];
+  menus.current = {
+    canvas: (x, y, on) => showMenu(x, y, on.item ? itemMenu(x, y) : roomMenu(on.at, on.tapeId)),
+  };
+
+  /** The three dots on small screens, and right-click on the bars around the room. */
+  const moreItems = (): MenuEntry[] => [
+    { label: 'Zoom in', icon: 'zoomIn', shortcut: 'Z', onSelect: () => eng?.smoothZoom(1.4) },
+    { label: 'Zoom out', icon: 'zoomOut', shortcut: 'Shift+Z', onSelect: () => eng?.smoothZoom(0.7) },
+    ...viewItems(),
+    ...(normal ? [
+      { label: 'Measure a distance', icon: 'measure' as const, shortcut: 'M', onSelect: () => s.setTool('measure') },
+      'divider' as const,
+      { label: 'Event details', icon: 'calendar' as const, onSelect: () => setEventOpen(true) },
+      { label: 'Download or print', icon: 'download' as const, shortcut: `${MOD}P`, onSelect: () => setExportOpen(true) },
+      ...(isManager ? [{ label: 'Edit room map', icon: 'map' as const, onSelect: () => ctl.enterMapEdit() }] : []),
+    ] : []),
+    'divider',
+    ...settingsItems(),
+    { label: 'Send a report…', icon: 'flag', onSelect: () => openReport({ locationId: room.locationId }) },
   ];
 
   return (
-    <div className={`editor ${drawer ? 'drawer-open' : ''} mode-${s.mode}`}>
+    <div className={`editor ${drawer ? 'drawer-open' : ''} mode-${s.mode}`}
+      onContextMenu={(e) => { if (menuTaken(e.nativeEvent)) return; e.preventDefault(); showMenu(e.clientX, e.clientY, moreItems()); }}>
       <header className="toolbar">
         <div className="tb-group">
           <button className="tb-btn" onClick={goBack} title="Back to My Diagrams" aria-label="Back to My Diagrams"><Icon name="back" /><span className="tb-label hide-lg">My Diagrams</span></button>
@@ -294,21 +373,21 @@ function EditorView({ diagram, room, image: initialImage, user }: { diagram: Dia
         </div>
         <div className="tb-group tb-center">
           {!mapEdit && <>
-            <ToolBtn icon="pointer" text="Select" label="Select and move items" active={s.tool === 'select'} onClick={() => s.setTool('select')} />
-            <ToolBtn icon="hand" text="Move map" label="Drag the map around (or hold Space)" active={s.tool === 'pan'} onClick={() => s.setTool('pan')} />
+            <ToolBtn icon="pointer" text="Select" label="Select and move items (V)" active={s.tool === 'select'} onClick={() => s.setTool('select')} />
+            <ToolBtn icon="hand" text="Move map" label="Drag the map around (H, or hold Space)" active={s.tool === 'pan'} onClick={() => s.setTool('pan')} />
             <ToolBtn className="hide-md" icon="measure" text="Measure" label="Measuring tape: drag between two points (M)" active={s.tool === 'measure'} onClick={() => s.setTool(s.tool === 'measure' ? 'select' : 'measure')} />
             <span className="tb-sep" />
             <ToolBtn icon="undo" text="Undo" label={`Undo (${MOD}Z)`} disabled={!s.canUndo || !normal} onClick={() => s.undo()} />
             <ToolBtn icon="redo" text="Redo" label={`Redo (${MOD}Shift+Z)`} disabled={!s.canRedo || !normal} onClick={() => s.redo()} />
             <span className="tb-sep hide-md" />
           </>}
-          <ToolBtn className="hide-md" icon="zoomOut" text="Zoom out" label="Zoom out" onClick={() => eng?.zoomAt(0.8)} />
-          <ToolBtn className="hide-md" icon="zoomIn" text="Zoom in" label="Zoom in" onClick={() => eng?.zoomAt(1.25)} />
-          <ToolBtn className="hide-md" icon="fit" text="Fit" label="Fit the whole room on screen" onClick={() => eng?.fit()} />
+          <ToolBtn className="hide-md" icon="zoomOut" text="Zoom out" label="Zoom out (Shift+Z)" onClick={() => eng?.smoothZoom(0.7)} />
+          <ToolBtn className="hide-md" icon="zoomIn" text="Zoom in" label="Zoom in (Z)" onClick={() => eng?.smoothZoom(1.4)} />
+          <ToolBtn className="hide-md" icon="fit" text="Fit" label="Fit the whole room on screen (F)" onClick={() => eng?.smoothFit()} />
           {!mapEdit && <>
-            <ToolBtn className="hide-md" icon="magnet" text="Snap" label={s.snapEnabled ? 'Snapping on: items line up with each other (hold Ctrl to place freely)' : 'Snapping off'} active={s.snapEnabled} onClick={() => { s.snapEnabled = !s.snapEnabled; s.emit(); }} />
+            <ToolBtn className="hide-md" icon="magnet" text="Snap" label={s.snapEnabled ? 'Snapping on: items line up with each other (S to switch, or hold Ctrl to place freely)' : 'Snapping off (S)'} active={s.snapEnabled} onClick={() => s.toggleSnap()} />
           </>}
-          <button className="tb-btn show-md" onClick={(e) => { const r = e.currentTarget.getBoundingClientRect(); setOverflow({ x: r.right, y: r.bottom + 6 }); }} aria-label="More tools"><Icon name="more" /></button>
+          <button className="tb-btn show-md" onClick={(e) => menuUnder(e.currentTarget, moreItems(), 'right')} aria-label="More tools"><Icon name="more" /></button>
         </div>
         <div className="tb-group tb-right">
           {mapEdit ? <span className="mode-pill">Editing room map</span> : <>
@@ -337,7 +416,7 @@ function EditorView({ diagram, room, image: initialImage, user }: { diagram: Dia
           {normal && s.tool === 'measure' && <div className="mode-banner">{s.tapes.length ? <>Furniture snaps to your lines · <button className="link" onClick={() => s.setTapes([])}>Clear all</button></> : 'Drag between two points to measure'} · <button className="link" onClick={() => s.setTool('select')}>Done</button></div>}
           {s.mode === 'resourceEdit' && <div className="mode-banner">Editing resource for this room · <button className="link" onClick={() => ctl.exitResourceEdit()}>Exit</button></div>}
           <FloatingToolbar store={s} engine={engineReady} hidden={!!editingText} mod={MOD}
-            onMore={(x, y) => setMenu({ x, y, onItem: true })} onArrange={(x, y) => setArrange({ x, y })} />
+            onMore={(x, y) => showMenu(x, y, itemMenu(x, y))} onArrange={(x, y) => showMenu(x, y, arrangeMenu(s))} />
           <button className="fab show-mobile" onClick={() => setDrawer(true)}><Icon name={sel ? 'sliders' : 'plus'} /> {sel ? 'Item settings' : 'Add furniture'}</button>
         </main>
       </div>
@@ -345,13 +424,11 @@ function EditorView({ diagram, room, image: initialImage, user }: { diagram: Dia
       <footer className="bottombar">
         <UsageSummary store={s} />
         <span className="bb-zoom">{zoom}%</span>
-        <SaveStatus state={s.saveState} onRetry={() => doSave(true)} />
+        <button className="bb-report hide-sm" onClick={() => openReport({ locationId: room.locationId })}><Icon name="flag" size={14} /> Report a problem</button>
+        <SaveStatus blank={!s.diagramId} state={s.saveState} onRetry={() => doSave(true)} />
       </footer>
 
-      {menu && <Menu x={menu.x} y={menu.y} items={contextItems} onClose={() => setMenu(null)} />}
-      {arrange && <Menu x={arrange.x} y={arrange.y} items={arrangeMenu(s)} onClose={() => setArrange(null)} />}
-      {rowsOpen && <RowsDialog store={s} onClose={() => setRowsOpen(false)} onPlace={(id, layout) => { if (ctl.placeRows(id, layout)) setRowsOpen(false); }} />}
-      {overflow && <Menu x={overflow.x} y={overflow.y} align="right" items={overflowItems} onClose={() => setOverflow(null)} />}
+      {rowsOpen && <RowsDialog store={s} startWith={rowsOpen.id} onClose={() => setRowsOpen(null)} onPlace={(id, layout) => { if (ctl.placeRows(id, layout)) setRowsOpen(null); }} />}
       {eventOpen && <EventDialog store={s} onClose={() => setEventOpen(false)} />}
       {exportOpen && <ExportFlow store={s} image={image} onClose={() => setExportOpen(false)} />}
       {conflictOpen && (
@@ -387,7 +464,7 @@ function UsageSummary({ store }: { store: EditorStore }) {
   </>);
 }
 
-function SaveStatus({ state, onRetry }: { state: EditorStore['saveState']; onRetry: () => void }) {
+function SaveStatus({ state, blank, onRetry }: { state: EditorStore['saveState']; blank: boolean; onRetry: () => void }) {
   const map = {
     saved: { icon: 'check' as IconName, text: 'Saved', cls: 'ok' },
     saving: { icon: 'save' as IconName, text: 'Saving…', cls: '' },
@@ -396,6 +473,7 @@ function SaveStatus({ state, onRetry }: { state: EditorStore['saveState']; onRet
     error: { icon: 'alert' as IconName, text: 'Unable to save', cls: 'err' },
     conflict: { icon: 'alert' as IconName, text: 'Changed elsewhere', cls: 'err' },
   }[state];
+  if (blank && state === 'saved') return <span className="bb-save" title="If you leave without changing anything, nothing is added to My Diagrams">Saves once you change something</span>;
   return (
     <button className={`bb-save ${map.cls}`} onClick={state === 'error' || state === 'offline' ? onRetry : undefined} aria-live="polite">
       <Icon name={map.icon} size={14} /> {map.text}

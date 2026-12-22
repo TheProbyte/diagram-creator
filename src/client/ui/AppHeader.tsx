@@ -1,14 +1,27 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { User } from '../../shared/types';
+import { api } from '../api';
 import { navigate } from '../router';
 import { Icon } from './Icon';
 import { Logo } from './Logo';
-import { Menu } from './dialogs';
+import { menuUnder } from './dialogs';
+import { openShortcuts } from './keys';
+import { openReport } from './ReportDialog';
 import { useTheme } from '../theme';
+
+let lastOpen = 0; // reports waiting to be read; remembered so the number doesn't flicker between pages
 
 export function AppHeader({ user, onSignOut }: { user: User; onSignOut: () => void }) {
   const [theme, toggle] = useTheme();
-  const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
+  const isManager = user.role === 'manager';
+  const [open, setOpen] = useState(lastOpen);
+  useEffect(() => {
+    if (!isManager) return;
+    const load = () => api.openReports().then((r) => setOpen((lastOpen = r.open))).catch(() => {});
+    load();
+    window.addEventListener('np:reports', load);
+    return () => window.removeEventListener('np:reports', load);
+  }, [isManager]);
   return (
     <header className="app-header">
       <button className="brand" onClick={() => navigate('/')}>
@@ -16,22 +29,28 @@ export function AppHeader({ user, onSignOut }: { user: User; onSignOut: () => vo
         <span className="brand-text"><b>Room Setups</b><span className="hide-sm">Northpointe Community Church</span></span>
       </button>
       <div className="header-actions">
+        <button className="btn btn-ghost btn-sm report-btn" onClick={() => openReport()} title="Tell the managers about a problem, an idea or a wrong measurement" aria-label="Send a report">
+          <Icon name="flag" size={17} /><span className="hide-sm">Report</span>
+        </button>
         <button className="icon-btn" onClick={toggle} aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'} title={theme === 'dark' ? 'Light mode' : 'Dark mode'}>
           <Icon name={theme === 'dark' ? 'sun' : 'moon'} />
         </button>
-        <button className="account-btn" onClick={(e) => { const r = e.currentTarget.getBoundingClientRect(); setMenu({ x: r.right, y: r.bottom + 6 }); }} aria-label="Account menu">
-          <span className="avatar">{(user.name || user.email).slice(0, 1).toUpperCase()}</span>
+        <button className="account-btn" aria-label="Account menu" onClick={(e) => menuUnder(e.currentTarget, [
+          { label: user.email, icon: 'user', disabled: true, onSelect: () => {} },
+          'divider',
+          ...(isManager ? [
+            { label: 'People', icon: 'users' as const, onSelect: () => navigate('/people') },
+            { label: 'Reports', icon: 'flag' as const, shortcut: open ? `${open} new` : undefined, onSelect: () => navigate('/reports') },
+            'divider' as const,
+          ] : []),
+          { label: 'Keyboard shortcuts', icon: 'keyboard', shortcut: '?', onSelect: openShortcuts },
+          { label: 'Sign out', icon: 'logout', onSelect: onSignOut },
+        ], 'right')}>
+          <span className="avatar">{(user.name || user.email).slice(0, 1).toUpperCase()}{isManager && open > 0 && <i className="dot" title={`${open} new report${open === 1 ? '' : 's'}`} />}</span>
           <span className="hide-sm">{user.name || user.email}</span>
           <Icon name="chevronDown" size={16} />
         </button>
       </div>
-      {menu && (
-        <Menu x={menu.x} y={menu.y} align="right" onClose={() => setMenu(null)} items={[
-          { label: user.email, icon: 'user', disabled: true, onSelect: () => {} },
-          'divider',
-          { label: 'Sign out', icon: 'logout', onSelect: onSignOut },
-        ]} />
-      )}
     </header>
   );
 }

@@ -10,6 +10,21 @@
 
 export type Role = 'user' | 'manager';
 
+/** Someone who has signed in, as managers see them. `fixed`: always a manager, set in the site settings. */
+export interface Person extends User { lastSeenAt: number | null; diagrams: number; fixed: boolean }
+
+export type ReportKind = 'bug' | 'idea' | 'measurement';
+export interface Report {
+  id: string;
+  kind: ReportKind;
+  locationId: string | null;
+  message: string;
+  createdAt: number;
+  doneAt: number | null;
+  from: string; // name of whoever sent it
+  email: string;
+}
+
 export interface User {
   id: string;
   email: string;

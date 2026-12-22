@@ -4,7 +4,7 @@
 
 import { ROOMS_BY_ID } from '../shared/locations';
 import { FURNITURE_VERSION, defaultResourcesFor } from '../shared/defaultResources';
-import type { DiagramDoc, EventInfo, MapConfig, ResourceDef, User } from '../shared/types';
+import type { DiagramDoc, EventInfo, MapConfig, Person, Report, ResourceDef, User } from '../shared/types';
 import mapManifest from '../shared/generated/maps.json';
 import mapSettings from '../shared/mapSettings.json';
 import { ASSETS } from './generated/assets';
@@ -94,7 +94,8 @@ async function requireUser(req: Request, env: Env): Promise<User> {
 }
 
 function requireManager(u: User) {
-  if (u.role !== 'manager') throw new HttpError(403, 'Only managers can change room settings.');
+  // the old shared profile isn't a person, so it no longer manages anything
+  if (u.role !== 'manager' || u.id === SHARED_USER) throw new HttpError(403, 'Only managers can do that.');
 }
 
 /** Turn what was typed into a full work email. "jsmith" is enough; other domains are refused. */
@@ -372,6 +373,7 @@ route('GET', '/api/me', async (req, env) => {
   // A tab left open on the old shared profile can keep saving. On the next page load it is asked to sign in.
   const user = await currentUser(req, env);
   const shared = user?.id === SHARED_USER;
+  if (user) await env.DB.prepare(`UPDATE users SET last_seen_at = ? WHERE id = ? AND coalesce(last_seen_at, 0) < ?`).bind(now(), user.id, now() - 3600_000).run();
   return json({ user: shared ? null : user, hasSharedWork: shared });
 });
 
@@ -551,6 +553,75 @@ route('GET', '/api/diagrams', async (req, env) => {
      FROM diagrams WHERE owner_id = ? AND deleted_at IS NULL ORDER BY updated_at DESC`,
   ).bind(user.id).all<DiagramRow>();
   return json({ diagrams: rows.results.map(summary) });
+});
+
+// ---- people (managers only)
+route('GET', '/api/people', async (req, env) => {
+  const user = await requireUser(req, env);
+  requireManager(user);
+  const { results } = await env.DB.prepare(
+    `SELECT u.id, u.email, u.name, u.role, u.last_seen_at AS lastSeenAt,
+            (SELECT count(*) FROM diagrams d WHERE d.owner_id = u.id AND d.deleted_at IS NULL) AS diagrams
+     FROM users u WHERE u.id <> ? ORDER BY u.name COLLATE NOCASE, u.email`,
+  ).bind(SHARED_USER).all<Omit<Person, 'fixed'>>();
+  return json({ people: results.map((p) => ({ ...p, fixed: isManagerEmail(p.email, env) })) });
+});
+
+route('PUT', '/api/people/:id/role', async (req, env, p) => {
+  const user = await requireUser(req, env);
+  requireManager(user);
+  const { manager } = await body<{ manager?: boolean }>(req);
+  if (typeof manager !== 'boolean') throw new HttpError(400, 'Invalid request.');
+  // so there is always at least one manager left
+  if (p.id === user.id) throw new HttpError(400, "You can't change your own manager access. Another manager can.");
+  const who = await env.DB.prepare(`SELECT email FROM users WHERE id = ? AND id <> ?`).bind(p.id, SHARED_USER).first<{ email: string }>();
+  if (!who) throw new HttpError(404, 'That person was not found.');
+  if (!manager && isManagerEmail(who.email, env)) throw new HttpError(400, 'This person is always a manager (site settings).');
+  await env.DB.prepare(`UPDATE users SET role = ? WHERE id = ?`).bind(manager ? 'manager' : 'user', p.id).run();
+  return json({ ok: true });
+});
+
+// ---- reports: anyone can send one, only managers can read them
+route('POST', '/api/reports', async (req, env) => {
+  const user = await requireUser(req, env);
+  const b = await body<{ kind?: string; locationId?: string | null; message?: string }>(req);
+  const message = String(b.message ?? '').trim().slice(0, 2000);
+  if (!['bug', 'idea', 'measurement'].includes(b.kind ?? '')) throw new HttpError(400, 'Please choose what kind of report this is.');
+  if (!message) throw new HttpError(400, 'Please write a few words about it.');
+  if (b.locationId) requireRoom(b.locationId);
+  else if (b.kind === 'measurement') throw new HttpError(400, 'Please choose which room it is about.');
+  const recent = await env.DB.prepare(`SELECT count(*) AS n FROM reports WHERE user_id = ? AND created_at > ?`).bind(user.id, now() - 86400_000).first<{ n: number }>();
+  if ((recent?.n ?? 0) >= 50) throw new HttpError(429, "That's a lot of reports for one day. Please try again tomorrow.");
+  await env.DB.prepare(`INSERT INTO reports (id, user_id, kind, location_id, message, created_at) VALUES (?, ?, ?, ?, ?, ?)`)
+    .bind(newId(), user.id, b.kind, b.locationId || null, message, now()).run();
+  return json({ ok: true });
+});
+
+route('GET', '/api/reports', async (req, env) => {
+  requireManager(await requireUser(req, env));
+  const { results } = await env.DB.prepare(
+    `SELECT r.id, r.kind, r.location_id AS locationId, r.message, r.created_at AS createdAt, r.done_at AS doneAt, u.name AS "from", u.email
+     FROM reports r JOIN users u ON u.id = r.user_id ORDER BY r.created_at DESC LIMIT 500`,
+  ).all<Report>();
+  return json({ reports: results });
+});
+
+route('GET', '/api/reports/open', async (req, env) => {
+  requireManager(await requireUser(req, env));
+  return json(await env.DB.prepare(`SELECT count(*) AS open FROM reports WHERE done_at IS NULL`).first());
+});
+
+route('PUT', '/api/reports/:id/done', async (req, env, p) => {
+  requireManager(await requireUser(req, env));
+  const { done } = await body<{ done?: boolean }>(req);
+  await env.DB.prepare(`UPDATE reports SET done_at = ? WHERE id = ?`).bind(done ? now() : null, p.id).run();
+  return json({ ok: true });
+});
+
+route('DELETE', '/api/reports/:id', async (req, env, p) => {
+  requireManager(await requireUser(req, env));
+  await env.DB.prepare(`DELETE FROM reports WHERE id = ?`).bind(p.id).run();
+  return json({ ok: true });
 });
 
 route('POST', '/api/diagrams', async (req, env) => {

@@ -1,10 +1,11 @@
 // "Make rows": rows of chairs, tables or ready-made sets, placed as one block.
-import { useMemo, useState } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { ResourceDef } from '../../shared/types';
 import { isChair } from '../../shared/geometry';
 import { pieceCount, rowLayout, rowSize, splitRow, type Aisles, type RowLayout, type RowSplit } from '../../shared/rows';
 import { Icon } from '../ui/Icon';
 import { Modal } from '../ui/dialogs';
+import { Reveal, Segmented } from '../ui/motion';
 import { resourcePreview } from './render';
 import { fmtFeet } from './snapping';
 import type { EditorStore } from './store';
@@ -17,13 +18,13 @@ const defaultsFor = (r?: ResourceDef) => (r && isChair(r)
   ? { rows: 6, perRow: 10, aisles: 1 as Aisles, gap: { x: 0.25, y: 1.5 } }
   : { rows: 3, perRow: 3, aisles: 0 as Aisles, gap: { x: 3, y: 3 } });
 
-export function RowsDialog({ store, onPlace, onClose }: { store: EditorStore; onPlace: (resourceId: string, layout: RowLayout) => void; onClose: () => void }) {
+export function RowsDialog({ store, startWith, onPlace, onClose }: { store: EditorStore; startWith?: string; onPlace: (resourceId: string, layout: RowLayout) => void; onClose: () => void }) {
   const list = useMemo(() => {
     const rs = store.room.resources;
     const chairs = rs.filter(isChair).sort((a, b) => Number(/kid/i.test(a.name)) - Number(/kid/i.test(b.name)));
     return [...chairs, ...rs.filter((r) => !isChair(r))];
   }, [store.room.resources]);
-  const [id, setId] = useState(list[0]?.id ?? '');
+  const [id, setId] = useState(() => (list.some((r) => r.id === startWith) ? startWith! : list[0]?.id ?? ''));
   const def = list.find((r) => r.id === id);
   const start = defaultsFor(def);
   const [rows, setRowsRaw] = useState(start.rows);
@@ -40,6 +41,7 @@ export function RowsDialog({ store, onPlace, onClose }: { store: EditorStore; on
   if (!def) return <Modal title="Make rows" onClose={onClose}><p className="dialog-message">This room has no furniture yet.</p></Modal>;
 
   const chair = isChair(def);
+  const two = aisles === 2;
   const totalLabel = chair ? 'Total chairs' : 'Total';
   const perRow = rowSize(split);
   const sideRows = sideOnly ?? rows;
@@ -101,73 +103,86 @@ export function RowsDialog({ store, onPlace, onClose }: { store: EditorStore; on
               {list.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
             </select>
           </label>
-          <Choice label="Walking aisles" value={aisles} onChange={setAisles} options={[[0, 'None'], [1, 'Center'], [2, 'Two']]} />
-          {aisles === 2 ? (
-            <div className="rows-table">
-              <span /><span className="field-label">Rows</span><span className="field-label">In each row</span>
-              <b>Middle</b>
-              <Stepper bare label="Middle rows" value={rows} min={1} max={60} onChange={setRows} />
-              <Stepper bare label="Middle, in each row" value={split.middle} min={1} max={40} onChange={(middle) => setSplit({ ...split, middle })} />
-              <b>Each side</b>
-              <Stepper bare label="Side rows" value={sideRows} min={1} max={60} onChange={setSideRows} />
-              <Stepper bare label="Each side, in each row" value={split.left} min={1} max={20} onChange={(n) => setSplit({ ...split, left: n, right: n })} />
+          <div className="field">
+            <span className="field-label">Walking aisles</span>
+            <Segmented label="Walking aisles" value={aisles} onChange={setAisles} options={[[0, 'None'], [1, 'Center'], [2, 'Two']]} />
+          </div>
+
+          <div className={`rows-size ${two ? 'split' : ''}`}>
+            <div className="rows-line heads" aria-hidden="true"><i /><span className="field-label">Rows</span><span className="field-label">In each row</span></div>
+            <div className="rows-line">
+              <b aria-hidden={!two}>Middle</b>
+              <Stepper bare label={two ? 'Middle rows' : 'Rows'} value={rows} min={1} max={60} onChange={setRows} />
+              <Stepper bare label={two ? 'Middle, in each row' : 'In each row'} value={two ? split.middle : perRow} min={two ? 1 : aisles + 1} max={two ? 40 : 60}
+                onChange={(n) => setSplit(two ? { ...split, middle: n } : splitRow(n, aisles))} />
+            </div>
+            <Reveal open={two}>
+              <div className="rows-line">
+                <b>Each side</b>
+                <Stepper bare label="Side rows" value={sideRows} min={1} max={60} onChange={setSideRows} />
+                <Stepper bare label="Each side, in each row" value={split.left} min={1} max={20} onChange={(n) => setSplit({ ...split, left: n, right: n })} />
+              </div>
+            </Reveal>
+            <div className="rows-line sum">
               <b>{totalLabel}</b>
               <Stepper bare label={totalLabel} value={total} min={1} max={MAX_PIECES} onChange={setTotal} />
             </div>
-          ) : (
-            <div className="rows-grid three">
-              <Stepper label="Rows" value={rows} min={1} max={60} onChange={setRows} />
-              <Stepper label="In each row" value={perRow} min={aisles + 1} max={60} onChange={(n) => setSplit(splitRow(n, aisles))} />
-              <Stepper label={totalLabel} value={total} min={1} max={MAX_PIECES} onChange={setTotal} />
-            </div>
-          )}
-          {aisles > 0 && (
+          </div>
+
+          <Reveal open={aisles > 0}>
             <div className="field">
               <span className="field-label">Side sections</span>
               <div className="rows-shapes" role="radiogroup" aria-label="Side sections">
                 {([['straight', 'Straight'], ['angled', 'Angled'], ['aligned', 'Angled, straight aisle']] as [Sides, string][]).map(([v, label]) => (
                   <button key={v} role="radio" aria-checked={sides === v} className={sides === v ? 'on' : ''} onClick={() => setSides(v)}>
-                    <ShapeIcon sides={v} aisles={aisles} /><span>{label}</span>
+                    <ShapeIcon sides={v} aisles={aisles || 1} /><span>{label}</span>
                   </button>
                 ))}
               </div>
             </div>
-          )}
-          {aisles > 0 && sides !== 'straight' && (
+          </Reveal>
+          <Reveal open={aisles > 0 && sides !== 'straight'}>
             <label className="field">
               <span className="field-label rows-angle">Angle <b>{angle}°</b></span>
               <input className="slider" type="range" min={5} max={60} step={5} value={angle} onChange={(e) => setAngle(Number(e.target.value))} />
             </label>
-          )}
-          <button className="more-toggle" aria-expanded={spacing} onClick={() => setSpacing(!spacing)}>
-            <Icon name={spacing ? 'chevronDown' : 'chevronRight'} size={16} /> Spacing
-          </button>
-          {spacing && (
-            <div className="rows-grid three">
+          </Reveal>
+          <button className="more-toggle" aria-expanded={spacing} onClick={() => setSpacing(!spacing)}><Icon name="chevronRight" size={16} /> Spacing</button>
+          <Reveal open={spacing}>
+            <div className={`rows-spacing ${aisles ? 'three' : ''}`}>
               <Stepper label="Rows (ft)" value={gap.y} min={0} max={30} step={0.5} onChange={(y) => setGap({ ...gap, y })} />
               <Stepper label={chair ? 'Chairs (ft)' : 'Each (ft)'} value={gap.x} min={0} max={30} step={0.25} onChange={(x) => setGap({ ...gap, x })} />
-              {aisles > 0 && <Stepper label="Aisle (ft)" value={aisleWidth} min={1} max={30} step={0.5} onChange={setAisleWidth} />}
+              <div className="rows-aisle" {...(aisles ? {} : { inert: '' })}><Stepper label="Aisle (ft)" value={aisleWidth} min={1} max={30} step={0.5} onChange={setAisleWidth} /></div>
             </div>
-          )}
+          </Reveal>
         </div>
       </div>
     </Modal>
   );
 }
 
+/** Live preview. Seats glide to their new places as the choices change. */
 function RowsPicture({ def, store, layout }: { def: ResourceDef; store: EditorStore; layout: RowLayout }) {
-  const pad = Math.max(layout.w, layout.h) * 0.02;
+  const ref = useRef<SVGSVGElement>(null);
+  const [box, setBox] = useState({ w: 380, h: 400 });
+  useLayoutEffect(() => {
+    const ro = new ResizeObserver(([e]) => { if (e.contentRect.width) setBox({ w: e.contentRect.width, h: e.contentRect.height }); });
+    ro.observe(ref.current!);
+    return () => ro.disconnect();
+  }, []);
+  const scale = Math.min(box.w / (layout.w || 1), box.h / (layout.h || 1), 26) * 0.96;
   // ready-made sets use their real picture (which fills 86% of its square)
   const img = def.parts?.length || def.shape === 'half' ? resourcePreview(def, store.lookup) : null;
-  const sq = Math.max(def.width, def.height) / 0.86;
+  const w = def.width * scale, h = def.height * scale, sq = Math.max(w, h) / 0.86;
   return (
-    <svg viewBox={`${-layout.w / 2 - pad} ${-layout.h / 2 - pad} ${layout.w + pad * 2} ${layout.h + pad * 2}`} aria-hidden="true">
-      {layout.spots.map((s, i) => {
-        const transform = `translate(${s.x} ${s.y}) rotate(${s.rotation})`;
-        if (img) return <image key={i} href={img} x={-sq / 2} y={-sq / 2} width={sq} height={sq} transform={transform} />;
-        if (def.shape === 'circle') return <ellipse key={i} rx={def.width / 2} ry={def.height / 2} fill={def.color} transform={transform} />;
-        return <rect key={i} x={-def.width / 2} y={-def.height / 2} width={def.width} height={def.height} fill={def.color} transform={transform} />;
-      })}
+    <svg ref={ref} viewBox={`${-box.w / 2} ${-box.h / 2} ${box.w} ${box.h}`} aria-hidden="true">
+      {layout.spots.map((s) => (
+        <g key={s.key} style={{ transform: `translate(${s.x * scale}px, ${s.y * scale}px) rotate(${s.rotation}deg)` }}>
+          {img ? <image href={img} x={-sq / 2} y={-sq / 2} width={sq} height={sq} />
+            : def.shape === 'circle' ? <ellipse rx={w / 2} ry={h / 2} fill={def.color} />
+            : <rect x={-w / 2} y={-h / 2} width={w} height={h} fill={def.color} />}
+        </g>
+      ))}
     </svg>
   );
 }
@@ -182,19 +197,6 @@ function ShapeIcon({ sides, aisles }: { sides: Sides; aisles: Aisles }) {
     <svg viewBox={`${-l.w / 2} ${-l.h / 2} ${l.w} ${l.h}`} aria-hidden="true">
       {l.spots.map((s, i) => <rect key={i} x={-0.5} y={-0.5} width={1} height={1} fill="currentColor" transform={`translate(${s.x} ${s.y}) rotate(${s.rotation})`} />)}
     </svg>
-  );
-}
-
-function Choice<T extends number | string>({ label, value, options, onChange }: { label: string; value: T; options: [T, string][]; onChange: (v: T) => void }) {
-  return (
-    <div className="field">
-      <span className="field-label">{label}</span>
-      <div className="segmented" role="radiogroup" aria-label={label}>
-        {options.map(([v, text]) => (
-          <button key={v} role="radio" aria-checked={value === v} className={value === v ? 'on' : ''} onClick={() => onChange(v)}>{text}</button>
-        ))}
-      </div>
-    </div>
   );
 }
 

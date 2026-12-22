@@ -6,6 +6,11 @@ import { LoginPage } from './pages/Login';
 import { Dashboard } from './pages/Dashboard';
 import { RoomPicker } from './pages/RoomPicker';
 import { TrashPage } from './pages/Trash';
+import { PeoplePage } from './pages/People';
+import { ReportsPage } from './pages/Reports';
+import { MenuHost } from './ui/dialogs';
+import { openShortcuts, useKeys } from './ui/keys';
+import { onAnyRightClick } from './ui/siteMenu';
 import { EditorPage } from './editor/Editor';
 
 export function App() {
@@ -19,19 +24,32 @@ export function App() {
     return () => window.removeEventListener('np:signed-out', out);
   }, []);
 
-  if (!auth) return <div className="page-center"><div className="spinner" /></div>;
-  if (!auth.user) return <LoginPage hasSharedWork={auth.hasSharedWork} onSignedIn={(user) => { setAuth({ user }); navigate(location.pathname === '/login' ? '/' : location.pathname + location.search, true); }} />;
+  const user = auth?.user ?? null;
+  useKeys(user ? { '?': openShortcuts } : {});
+  useEffect(() => {
+    if (!user) return;
+    const on = (e: MouseEvent) => onAnyRightClick(e, user);
+    window.addEventListener('contextmenu', on);
+    return () => window.removeEventListener('contextmenu', on);
+  }, [user]);
 
-  const user = auth.user;
+  if (!auth) return <div className="page-center"><div className="spinner" /></div>;
+  if (!user) return <LoginPage hasSharedWork={auth.hasSharedWork} onSignedIn={(user) => { setAuth({ user }); navigate(location.pathname === '/login' ? '/' : location.pathname + location.search, true); }} />;
+
   const signOut = async () => {
     await api.logout().catch(() => {});
     setAuth({ user: null });
     navigate('/', true);
   };
 
-  const editor = loc.path.match(/^\/d\/([\w-]+)$/);
-  if (editor) return <EditorPage id={editor[1]} user={user} />;
-  if (loc.path === '/new') return <RoomPicker user={user} onSignOut={signOut} at={new URLSearchParams(loc.search).get('at')} />;
-  if (loc.path === '/deleted') return <TrashPage user={user} onSignOut={signOut} />;
-  return <Dashboard user={user} onSignOut={signOut} />;
+  const page = () => {
+    const editor = loc.path.match(/^\/(d|new)\/([\w-]+)$/);
+    if (editor) return <EditorPage id={editor[1] === 'd' ? editor[2] : undefined} newRoom={editor[1] === 'new' ? editor[2] : undefined} user={user} />;
+    if (loc.path === '/people' && user.role === 'manager') return <PeoplePage user={user} onSignOut={signOut} />;
+    if (loc.path === '/reports' && user.role === 'manager') return <ReportsPage user={user} onSignOut={signOut} />;
+    if (loc.path === '/new') return <RoomPicker user={user} onSignOut={signOut} at={new URLSearchParams(loc.search).get('at')} />;
+    if (loc.path === '/deleted') return <TrashPage user={user} onSignOut={signOut} />;
+    return <Dashboard user={user} onSignOut={signOut} />;
+  };
+  return <>{page()}<MenuHost /></>;
 }

@@ -402,8 +402,8 @@ export class EditorStore {
     return best;
   }
 
-  addText() {
-    const c = this.viewCenter();
+  addText(at?: { x: number; y: number }) {
+    const c = at ?? this.viewCenter();
     const v = this.viewport;
     const fontSize = Math.max(this.ppf * 1.2, (v.maxX - v.minX) / 40);
     const item: TextItem = { id: uid(), type: 'text', x: c.x, y: c.y, rotation: 0, text: 'Double-click to edit', fontSize, color: '#1f1f1f', background: '#ffffff', showBackground: true, opacity: 1 };
@@ -412,8 +412,8 @@ export class EditorStore {
     return item.id;
   }
 
-  addShape(shape: ShapeItem['shape']) {
-    const c = this.viewCenter();
+  addShape(shape: ShapeItem['shape'], at?: { x: number; y: number }) {
+    const c = at ?? this.viewCenter();
     const v = this.viewport;
     const size = Math.min(v.maxX - v.minX, v.maxY - v.minY) / 6;
     const item: ShapeItem = {
@@ -461,6 +461,11 @@ export class EditorStore {
     this.commit(this.items.filter((i) => !s.has(i.id)));
   }
 
+  get canPaste() { return !!this.clipboard?.length; }
+  selectAll() { this.select(this.items.filter((i) => !i.locked).map((i) => i.id)); }
+  toggleSnap() { this.snapEnabled = !this.snapEnabled; this.emit(); }
+  turnSelection() { this.rotateSelectionTo(((this.frame?.angle ?? 0) + 90) % 360); }
+
   copy() {
     if (!this.selection.length) return false;
     this.clipboard = this.selectedItems.map((i) => ({ ...i }));
@@ -492,7 +497,7 @@ export class EditorStore {
   }
 
   /** Paste clipboard (or duplicate selection) as brand-new, independent items. */
-  paste(source = this.clipboard, offsetMode: 'paste' | 'duplicate' = 'paste') {
+  paste(source = this.clipboard, offsetMode: 'paste' | 'duplicate' = 'paste', at?: { x: number; y: number }) {
     if (!source?.length) return;
     const msg = checkInventory(source.filter((i) => i.type === 'resource').map((i) => (i as any).resourceId), this.items, this.lookup);
     if (msg) { this.onMessage(msg); return; }
@@ -503,9 +508,9 @@ export class EditorStore {
     const off = this.ppf * 1.5 * (offsetMode === 'duplicate' ? 1 : this.pasteCount);
     let dx = off, dy = off;
     const fits = b.minX + dx >= v.minX && b.maxX + dx <= v.maxX && b.minY + dy >= v.minY && b.maxY + dy <= v.maxY;
-    if (!fits) {
-      // put it in the middle of what the user is looking at
-      const c = this.viewCenter();
+    if (at || !fits) {
+      // put it where they asked, or in the middle of what they're looking at
+      const c = at ?? this.viewCenter();
       dx = c.x - (b.minX + b.maxX) / 2;
       dy = c.y - (b.minY + b.maxY) / 2;
     }

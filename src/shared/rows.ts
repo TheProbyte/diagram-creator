@@ -27,7 +27,7 @@ export interface RowLayout {
   w: number;
   h: number;
   /** Piece centers relative to the middle of the block, and how far each piece is turned. */
-  spots: { x: number; y: number; rotation: number }[];
+  spots: { x: number; y: number; rotation: number; key: string }[]; // key: the same seat keeps it when the layout changes
 }
 
 /** Split a row evenly around its aisles, the same on both sides when it can be. */
@@ -44,17 +44,20 @@ export const rowSize = (s: RowSplit) => s.left + s.middle + s.right;
 
 export const pieceCount = (s: RowSplit, rows: number, sideRows = rows) => s.middle * rows + (s.left + s.right) * sideRows;
 
-interface Spot { x: number; y: number; rotation: number; fromBack: number; fromCenter: number }
+interface Spot { x: number; y: number; rotation: number; key: string; fromBack: number; fromCenter: number }
 
 export function rowLayout(o: RowOptions): RowLayout {
   const pitchX = o.itemW + o.gapX, pitchY = o.itemH + o.gapY;
   const { left, middle, right } = o.split;
   const sideRows = o.sideRows ?? o.rows;
   const out: Spot[] = [];
+  // seat number across the whole row, counted from its middle
+  const half = Math.floor((left + middle + right) / 2);
+  const key = (r: number, seat: number) => `${r}:${seat - half}`;
 
   for (let r = 0; r < o.rows; r++) for (let i = 0; i < middle; i++) {
     const x = (i - (middle - 1) / 2) * pitchX;
-    out.push({ x, y: r * pitchY, rotation: 0, fromBack: o.rows - 1 - r, fromCenter: Math.abs(x) });
+    out.push({ x, y: r * pitchY, rotation: 0, key: key(r, left + i), fromBack: o.rows - 1 - r, fromCenter: Math.abs(x) });
   }
   const edge = middle ? (middle * o.itemW + (middle - 1) * o.gapX) / 2 + o.aisleWidth : o.aisleWidth / 2;
 
@@ -68,7 +71,7 @@ export function rowLayout(o: RowOptions): RowLayout {
       const back = o.straightAisle ? { x: 0, y: (r * pitchY) / cos } : rotatePt(0, r * pitchY, deg);
       for (let i = 0; i < count; i++) {
         const along = rotatePt(dir * i * pitchX, 0, deg); // i = 0 sits on the aisle
-        spots.push({ x: along.x + back.x, y: along.y + back.y, rotation: deg, fromBack: sideRows - 1 - r, fromCenter: edge + i * pitchX });
+        spots.push({ x: along.x + back.x, y: along.y + back.y, rotation: deg, key: key(r, dir === -1 ? left - 1 - i : left + middle + i), fromBack: sideRows - 1 - r, fromCenter: edge + i * pitchX });
       }
     }
     // slide the section out so its closest corner is exactly one aisle away
@@ -88,7 +91,7 @@ export function rowLayout(o: RowOptions): RowLayout {
   if (!spots.length) return { w: 0, h: 0, spots: [] };
   const b = bounds(spots, o);
   const cx = (b.minX + b.maxX) / 2, cy = (b.minY + b.maxY) / 2;
-  return { w: b.maxX - b.minX, h: b.maxY - b.minY, spots: spots.map((s) => ({ x: s.x - cx, y: s.y - cy, rotation: s.rotation })) };
+  return { w: b.maxX - b.minX, h: b.maxY - b.minY, spots: spots.map((s) => ({ x: s.x - cx, y: s.y - cy, rotation: s.rotation, key: s.key })) };
 }
 
 function bounds(spots: Spot[], o: RowOptions) {

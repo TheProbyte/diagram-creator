@@ -78,12 +78,15 @@ or in `.dev.vars` locally. Never commit them.
 
 ### Manager permissions
 
-New accounts are regular users. To make someone a manager, list their email in
-`MANAGER_EMAILS` (comma-separated), or run:
+New accounts are regular users. Managers open **their name (top right) → People**
+to see everyone who has signed in and turn manager access on or off. Nobody can
+turn off their own access, so there is always at least one manager. Emails listed
+in `MANAGER_EMAILS` (comma-separated) are always managers.
 
-```bash
-npx wrangler d1 execute DB --remote --command "UPDATE users SET role='manager' WHERE email='name@northpointe.org'"
-```
+### Reports
+
+The **Report** button (every page) sends a bug, an idea or a wrong measurement.
+Managers read them under **their name → Reports**; a red dot means there are new ones.
 
 ## Rooms and maps
 
@@ -103,6 +106,11 @@ npx wrangler d1 execute DB --remote --command "UPDATE users SET role='manager' W
   select several pieces → **Save as room resource** makes a prebuilt
   arrangement (like a table with chairs) that counts each piece against inventory.
 
+## New diagrams
+
+Opening a room (`/new/<room id>`) saves nothing. It becomes one of someone's
+diagrams the first time they change something.
+
 ## Deleted diagrams
 
 Deleting a diagram moves it to **Recently Deleted** for 30 days (`TRASH_DAYS`
@@ -113,10 +121,20 @@ in `src/worker/index.ts`), where it can be restored. After that it is removed.
 Everything visual (colors for light/dark mode, spacing, corner rounding,
 shadows, font, toolbar/sidebar sizes) is in **`src/client/theme.css`**.
 
-## Keyboard shortcuts (editor)
+## Keyboard shortcuts
+
+People can press **?** on any page for the list (`LIST` in `src/client/ui/keys.tsx`).
+Right-clicking shows a menu that fits what was clicked. Text boxes keep the browser's own menu.
 
 | Keys | Action |
 | --- | --- |
+| V / H / M / W | Select, move the map, measure, make rows |
+| T / R / C / L | Add text, rectangle, circle, line |
+| Z, Shift Z, F (or Ctrl/⌘ 0) | Zoom in, zoom out, fit the room |
+| S / K / Q | Snapping on or off, lock, turn 90° |
+| / | Find furniture, or search on My Diagrams |
+| N | New diagram (on My Diagrams) |
+| Ctrl/⌘ P / S / A | Download or print, save now, select all |
 | Ctrl/⌘ Z, Ctrl/⌘ Shift Z | Undo, redo |
 | Ctrl/⌘ C / V / D | Copy, paste, duplicate |
 | Ctrl/⌘ G | Group / ungroup |
@@ -125,7 +143,7 @@ shadows, font, toolbar/sidebar sizes) is in **`src/client/theme.css`**.
 | Shift + drag | Move in a straight line (up/down or side to side) |
 | M | Measuring tape (drag between two points; Shift keeps it straight). Measurements stay until removed with their ×, and furniture snaps to their line, ends and middle. They are not printed on the setup sheet |
 | Alt + drag | Drag out a copy (add Shift to keep it in line) |
-| + / − | Bring forward / send backward (past the next overlapping item) |
+| ] / [ or + / − | Bring forward / send backward (past the next overlapping item) |
 | Ctrl/⌘ + / − | Bring to front / send to back |
 | Hold Space, or middle mouse | Pan |
 | Hold Ctrl/⌘ while dragging | Place without snapping |
