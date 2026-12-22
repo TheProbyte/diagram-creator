@@ -8,7 +8,7 @@ import { isBuiltIn } from '../../shared/builtins';
 import { aabbOverlap, distToLine, distToSegment, lineEndpoints, lineMiddle, pointInPoly, polyAABB, rectPoly, rotatePt, unionAABB, type AABB, type Poly } from '../../shared/geometry';
 import { drawItem, FONT } from './render';
 import { fmtFeet, snapMove, type Guide, type Measure, type SnapMemo } from './snapping';
-import { norm, uid, type EditorStore, type Frame } from './store';
+import { norm, uid, type EditorStore, type FillFixed, type Frame } from './store';
 
 type Pt = { x: number; y: number };
 /** How close (screen px) a tape end must be to a wall, piece or other tape to grab it. */
@@ -40,8 +40,8 @@ type Interaction =
   | { kind: 'zoneResize'; zoneId: string; dir: Dir; zone0: RestrictedZone }
   | { kind: 'tapeMove'; from: Tape; start: Pt; moved: boolean; last: Pt }
   | { kind: 'tape'; id: string; isNew: boolean; moved: boolean; start: Pt; fixed: Pt; last: Pt }
-  | { kind: 'fill'; fixed: Pt; start: Pt; was: AABB | null }
-  | { kind: 'fillMove'; from: Pt; was: AABB }
+  | { kind: 'fill'; fixed: Pt; start: Pt; was: AABB | null; exact: FillFixed | null }
+  | { kind: 'fillMove'; from: Pt; was: AABB; exact: FillFixed | null }
   | { kind: 'pinch' };
 
 const DIRS: [Dir, number, number][] = [['nw', -1, -1], ['n', 0, -1], ['ne', 1, -1], ['e', 1, 0], ['se', 1, 1], ['s', 0, 1], ['sw', -1, 1], ['w', -1, 0]];
@@ -462,9 +462,10 @@ export class CanvasEngine {
     if (s.tool === 'fill') {
       const w = this.toWorld(p.x, p.y), b = s.fillBox, r = (touch ? 24 : 12) / this.scale;
       const corner = b && [b.minX, b.maxX].flatMap((x) => [b.minY, b.maxY].map((y) => ({ x, y }))).find((c) => Math.hypot(c.x - w.x, c.y - w.y) < r);
-      if (b && corner) this.it = { kind: 'fill', fixed: { x: corner.x === b.minX ? b.maxX : b.minX, y: corner.y === b.minY ? b.maxY : b.minY }, start: p, was: b };
-      else if (b && w.x > b.minX && w.x < b.maxX && w.y > b.minY && w.y < b.maxY) this.it = { kind: 'fillMove', from: w, was: b };
-      else this.it = { kind: 'fill', fixed: this.inRoom(w), start: p, was: b };
+      if (b && corner) this.it = { kind: 'fill', fixed: { x: corner.x === b.minX ? b.maxX : b.minX, y: corner.y === b.minY ? b.maxY : b.minY }, start: p, was: b, exact: s.fillFixed };
+      else if (b && w.x > b.minX && w.x < b.maxX && w.y > b.minY && w.y < b.maxY) this.it = { kind: 'fillMove', from: w, was: b, exact: s.fillFixed };
+      else if (s.fillEdit) this.it = { kind: 'pan', sx: p.x, sy: p.y, ox: this.ox, oy: this.oy }; // changing a block never starts another one
+      else this.it = { kind: 'fill', fixed: this.inRoom(w), start: p, was: b, exact: s.fillFixed };
       return;
     }
 
@@ -604,6 +605,7 @@ export class CanvasEngine {
         if (!s.fillDragging && Math.hypot(p.x - cur.start.x, p.y - cur.start.y) < 6) break;
         const w = this.inRoom(this.toWorld(p.x, p.y)), f = cur.fixed;
         s.fillDragging = true;
+        s.fillFixed = null; // back to whatever fits
         s.fillBox = { minX: Math.min(f.x, w.x), minY: Math.min(f.y, w.y), maxX: Math.max(f.x, w.x), maxY: Math.max(f.y, w.y) };
         s.requestDraw();
         break;
@@ -612,7 +614,7 @@ export class CanvasEngine {
         const w = this.toWorld(p.x, p.y), b = cur.was, k = s.bounds, stay = (d: number, lo: number, hi: number) => Math.min(Math.max(d, lo), hi);
         const dx = stay(w.x - cur.from.x, k.minX - b.minX, k.maxX - b.maxX), dy = stay(w.y - cur.from.y, k.minY - b.minY, k.maxY - b.maxY);
         s.fillDragging = true;
-        s.fillBox = { minX: b.minX + dx, minY: b.minY + dy, maxX: b.maxX + dx, maxY: b.maxY + dy };
+        s.moveFillBox({ minX: b.minX + dx, minY: b.minY + dy, maxX: b.maxX + dx, maxY: b.maxY + dy });
         s.requestDraw();
         break;
       }
@@ -734,6 +736,7 @@ export class CanvasEngine {
     if (it.kind === 'fill' || it.kind === 'fillMove') {
       this.store.fillDragging = false;
       this.store.fillBox = it.was;
+      this.store.fillFixed = it.exact;
       this.store.requestDraw();
     }
     this.guides = [];

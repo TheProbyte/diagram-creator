@@ -45,7 +45,8 @@ export function FloatingToolbar({ store, engine, hidden, mod, onEdit, onSeveral,
 
   if (!show) return null;
   const one = sel === 1 ? store.selectedItems[0] : null;
-  const edit = one && one.type !== 'resource' ? onEdit : undefined;
+  const filled = onEdit && store.selectedFill; // phones: rows and seats. A computer has them in the side panel.
+  const edit = filled ? () => { store.startFillEdit(); } : one && one.type !== 'resource' ? onEdit : undefined;
   const tables = store.chairTables, sit = tables.length > 0 && tables.length === sel, on = sit && tables.every(hasChairs);
   const chairs = sit && <Btn icon="chair" label={on ? 'Remove chairs' : 'Add chairs'} title={on ? 'Take the chairs away' : 'Put chairs around it'} onClick={() => store.setChairs(tables, !on)} />;
   const roomOnly = store.selectedItems.every(isBuiltIn); // can't be copied or deleted
@@ -60,11 +61,11 @@ export function FloatingToolbar({ store, engine, hidden, mod, onEdit, onSeveral,
       {store.selectedItems.some(isFixed) ? chairs : store.selectionLocked ? (
         <Btn icon="unlock" label="Unlock" title="Unlock so it can be moved again" onClick={() => store.toggleLock()} />
       ) : <>
-        {edit && <Btn icon="sliders" label="Edit" title="Color, size and words" onClick={edit} />}
+        {edit && <Btn icon="sliders" label="Edit" title={filled ? 'Rows, seats and more' : 'Color, size and words'} onClick={edit} />}
         {chairs}
         {!roomOnly && <Btn icon="copy" label="Duplicate" title={`Duplicate (${mod}D), or hold Alt and drag`} onClick={() => store.duplicate()} />}
         <Btn icon="rotate" label="Turn" title="Turn a quarter turn (Q)" onClick={() => store.turnSelection()} />
-        {sel > 1 && <Btn icon={store.selectionIsGroup ? 'ungroup' : 'group'} label={store.selectionIsGroup ? 'Ungroup' : 'Group'}
+        {sel > 1 && !filled && <Btn icon={store.selectionIsGroup ? 'ungroup' : 'group'} label={store.selectionIsGroup ? 'Ungroup' : 'Group'}
           title={store.selectionIsGroup ? `Ungroup, to move pieces one by one (${mod}G)` : `Group, so they move together (${mod}G)`} onClick={() => store.toggleGroup()} />}
         {store.selectionUnits.length > 1
           ? <Btn icon="alignCenterX" label="Line up" title="Line up or space evenly" onClick={at(onArrange)} />

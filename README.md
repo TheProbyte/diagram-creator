@@ -160,7 +160,13 @@ the side panel on computers and along the bottom on phones, and are kept for the
   time works too: a side dragged up to straight seating leaves an aisle and lines up its
   front corner with that seating's front row (`seatingBeside` in `editor/store.ts`).
 - **Angle, aisles**, and whether the edge along the aisle runs straight or slants.
-- **Offset every other row**, half a place over, so nobody is right behind someone.
+- **Offset every other row**, half a place over, so nobody is right behind someone. With all
+  three sections it is only the middle; angled sides are never offset.
+- **Rows, seats per row and total** can be typed or stepped, before adding and any time
+  after: click the section again and they are in the side panel (Edit, on phones). "Angle,
+  aisles and spacing" opens the rest. The front row stays put. This works because each
+  section's recipe is saved with the diagram (`fills` in `DiagramDoc`); ungrouping ends it,
+  and sections added before this existed don't have one.
 
 The layout math is in `src/shared/fill.ts`. **Spacing** (G) marks tables that are too
 close, with the distance; it never prints on the setup sheet.

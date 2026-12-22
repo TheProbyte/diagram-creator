@@ -473,7 +473,7 @@ function EditorView({ diagram, room, image: initialImage, user, check, onCreated
     { label: 'Send a report…', icon: 'flag', onSelect: () => openReport({ locationId: room.locationId }) },
   ];
 
-  const fillPanel = <FillPanel key={fillWith ?? ''} store={s} engine={engineReady} startWith={fillWith} phone={phone}
+  const fillPanel = <FillPanel key={s.fillEdit?.groupId ?? fillWith ?? ''} store={s} engine={engineReady} startWith={fillWith} phone={phone}
     onPlaced={(n, id) => toast(`Added ${n} as one group`, 'success', 7000, { label: 'Fill another area', onClick: () => ctl.fillArea(id) })} />;
 
   return (
@@ -551,7 +551,7 @@ function EditorView({ diagram, room, image: initialImage, user, check, onCreated
           )}
           {editingText && <TextEditOverlay store={s} engine={eng} id={editingText} onDone={() => setEditingText(null)} />}
           {normal && s.tool === 'measure' && <div className="mode-banner">{s.tapes.length ? <>Furniture snaps to your lines · <button className="link" onClick={() => s.setTapes([])}>Clear all</button></> : 'Drag between two points to measure'} · <button className="link" onClick={() => s.setTool('select')}>Done</button></div>}
-          {normal && s.tool === 'fill' && !phone && !s.fillBox && <FillHint store={s} />}
+          {normal && s.tool === 'fill' && !phone && !s.fillBox && !s.fillEdit && <FillHint store={s} />}
           {phone && normal && s.tool === 'fill' && fillPanel}
           {normal && s.checkSpace && (s.tool === 'select' || s.tool === 'pan') && <SpaceBar store={s} />}
           {normal && s.several && <div className="mode-banner">{sel ? `${s.selectionUnits.length} selected` : `${phone ? 'Tap' : 'Click'} things, or drag a box around them`} · <button className="link" onClick={() => s.setSeveral(false)}>Done</button></div>}

@@ -1,12 +1,15 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import type { ResourceDef, ShapeItem, TextItem } from '../../shared/types';
 import { chairsPerTable, hasChairs, isBuiltIn, isFixed, tableId } from '../../shared/builtins';
-import { resourceCost } from '../../shared/geometry';
+import { countSeats, isChair, resourceCost } from '../../shared/geometry';
+import { fillCount } from '../../shared/fill';
+import { hasTable } from '../../shared/spacing';
 import { Icon } from '../ui/Icon';
 import { menuUnder, showMenu } from '../ui/dialogs';
 import { EaseHeight, Reveal, Segmented } from '../ui/motion';
 import { openReport } from '../ui/ReportDialog';
 import { ColorField, SliderField } from '../ui/fields';
+import { describe, FillNumbers } from './FillPanel';
 import { resourcePreview } from './render';
 import type { EditorStore } from './store';
 import { fmtFeet } from './snapping';
@@ -105,7 +108,7 @@ function SelectionSettings({ store, ctl, isManager }: { store: EditorStore; ctl:
   const sel = store.selectedItems;
   const single = sel.length === 1 ? sel[0] : null;
   const allResources = sel.every((i) => i.type === 'resource');
-  const f = store.frame;
+  const f = store.frame, fill = store.selectedFill;
   const [more, setMoreState] = useState(() => localStorage.getItem('np-more') === '1');
   const setMore = (v: boolean) => { localStorage.setItem('np-more', v ? '1' : ''); setMoreState(v); };
   if (sel.some(isFixed)) return (
@@ -125,9 +128,10 @@ function SelectionSettings({ store, ctl, isManager }: { store: EditorStore; ctl:
   return (
     <section className="side-section">
       <h3 className="side-title">
-        {single ? (single.type === 'text' ? 'Text' : single.type === 'shape' ? (single.shape !== 'line' ? 'Shape' : single.tipStart || single.tipEnd ? 'Arrow' : 'Line') : store.lookup(single.resourceId)?.name ?? 'Item') : `${sel.length} items selected`}
+        {single ? (single.type === 'text' ? 'Text' : single.type === 'shape' ? (single.shape !== 'line' ? 'Shape' : single.tipStart || single.tipEnd ? 'Arrow' : 'Line') : store.lookup(single.resourceId)?.name ?? 'Item') : fill ? blockName(store, fill.recipe.resourceId) : `${sel.length} items selected`}
         {store.selectionIsGroup && <span className="badge">Group</span>}
       </h3>
+      {fill && <FillCard store={store} fill={fill} />}
       {single?.type === 'text' && <TextSettings store={store} item={single} ctl={ctl} />}
       {single?.type === 'shape' && <ShapeSettings store={store} item={single} />}
       {single?.type === 'resource' && (isBuiltIn(single)
@@ -204,6 +208,23 @@ function PositionFields({ store }: { store: EditorStore }) {
         <input className="input input-sm" type="number" step={0.5} value={toFt(f.cy - b.minY)} onChange={(e) => set('y', Number(e.target.value))} />
       </label>
     </>
+  );
+}
+
+const blockName = (store: EditorStore, resourceId: string) => {
+  const def = store.lookup(resourceId)!;
+  return describe(def, store.selection.length, countSeats(store.selectedItems, store.lookup), hasTable(def, store.lookup));
+};
+
+/** A section made with Fill area: its rows and seats can always be changed. */
+function FillCard({ store, fill }: { store: EditorStore; fill: NonNullable<EditorStore['selectedFill']> }) {
+  const { recipe } = fill, def = store.lookup(recipe.resourceId)!, out = fillCount(recipe.size) - store.selection.length;
+  return (
+    <div className="fill-card">
+      <FillNumbers size={recipe.size} fewest={recipe.shape.aisles + 1} unit={isChair(def) ? 'chair' : hasTable(def, store.lookup) ? 'table' : 'piece'} onChange={(size) => store.resizeFill(size)} />
+      {out > 0 && <p className="muted small">{out} left out, something is in the way</p>}
+      <button className="btn btn-block" onClick={() => store.startFillEdit()}><Icon name="sliders" size={17} /> Angle, aisles and spacing</button>
+    </div>
   );
 }
 

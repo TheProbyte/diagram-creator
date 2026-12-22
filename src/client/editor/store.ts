@@ -5,12 +5,12 @@ import { mapRef, moveItems, moveTapes, sameMap, type MapMove } from '../../share
 import { builtInDef, builtInsFor, chairsPerTable, hasChairs, isBuiltIn, isFixed, pushInside, tableId, takesChairs, withBuiltIns, withChairs, type BuiltIns } from '../../shared/builtins';
 import { blankName, isBlankName } from '../../shared/locations';
 import { emptyEvent } from '../../shared/types';
-import type { DiagramDoc, DiagramItem, EventInfo, MapConfig, ResourceDef, RoomData, ShapeItem, Tape, TextItem } from '../../shared/types';
+import type { DiagramDoc, DiagramItem, EventInfo, FillRecipe, MapConfig, ResourceDef, RoomData, ShapeItem, Tape, TextItem } from '../../shared/types';
 import {
   aabbOverlap, checkInventory, countUsage, findConflicts, isChair, itemLocalSize, itemPolys, polyAABB, polysOverlap, rectPoly, rotatePt, unionAABB,
   type AABB, type ResourceLookup,
 } from '../../shared/geometry';
-import { fillArea, type Aisles, type FillOptions, type FillResult, type Neighbor, type Sections } from '../../shared/fill';
+import { buildFill, fitFill, type Aisles, type FillFit, type FillShape, type FillSize, type Neighbor, type Sections } from '../../shared/fill';
 import { ARM_SPAN, hasTable, tableNear, tablePieces, tightSpots, WHEELCHAIR, type TightSpot } from '../../shared/spacing';
 import { measureText } from './render';
 
@@ -38,7 +38,12 @@ export interface FillChoices {
   rowGap: number; chairGap: number; gap: number; // feet; `gap` is for things that are neither chairs nor tables
   turn: number; // quarter turns
 }
-export type FillPlan = Omit<FillResult, 'spots'> & { items: DiagramItem[]; skipped: number; line: EditorStore['fillLine'] };
+/** Where a block's layout is measured from (map px), which way it faces, and its exact numbers. */
+export interface FillFixed { size: FillSize; gap: number; origin: { x: number; y: number }; turn: number }
+export type FillPlan = Pick<FillFit, 'needsDepth' | 'needsFront' | 'level'> & {
+  items: DiagramItem[]; skipped: number; line: EditorStore['fillLine'];
+  made: FillFixed | null; recipe: FillRecipe | null;
+};
 export const NEW_TEXT = 'Double-click to edit';
 export const uid = () => (crypto.randomUUID ? crypto.randomUUID() : Math.random().toString(36).slice(2) + Date.now().toString(36));
 
@@ -86,6 +91,11 @@ export class EditorStore {
   /** Kept for the next box, so sections added one at a time match. */
   fillChoices: FillChoices = { sections: 'middle', angle: 30, slanted: false, offset: false, aisles: 0, aislesSide: 0, aislesAll: 2, aisleWidth: 4, middleGap: 4, rowGap: 1.5, chairGap: 0.25, gap: 2, turn: 0 };
   fillLast = '';
+  /** Exact numbers of rows and seats, once someone changed them. Otherwise it is whatever fits in the box. */
+  fillFixed: FillFixed | null = null;
+  /** The block being changed. It is hidden while its new version shows. */
+  fillEdit: { groupId: string; ids: Set<string>; recipe: FillRecipe } | null = null;
+  private fills: Record<string, FillRecipe> = {}; // by group; only the ones in use are saved
 
   /** Point out tables that are too close together. */
   checkSpace = remembered('np-check-space') === '1';
@@ -126,6 +136,7 @@ export class EditorStore {
     this.builtIns = builtInsFor(init.room.locationId, init.room.map);
     this.items = this.builtIns ? this.onFloor(withBuiltIns(items, this.builtIns, init.room.map.pxPerFoot)) : items;
     this.tapes = tapes;
+    this.fills = { ...init.doc.fills };
     this.recomputeConflicts();
   }
 
@@ -178,6 +189,7 @@ export class EditorStore {
   /** Items with live preview applied. */
   get liveItems(): DiagramItem[] {
     const t = this.transient;
+    if (this.fillEdit) return this.items.filter((i) => !this.fillEdit!.ids.has(i.id));
     if (!t) return this.items;
     const all = this.ghosts.length ? [...this.items, ...this.ghosts] : this.items;
     return all.map((it) => t.get(it.id) ?? it);
@@ -273,6 +285,7 @@ export class EditorStore {
   get canRedo() { return this.future.length > 0; }
 
   undo() {
+    if (this.fillEdit) { this.setTool('select'); return; }
     const prev = this.past.pop();
     if (!prev) return;
     this.future.push({ items: this.items, tapes: this.tapes });
@@ -283,6 +296,7 @@ export class EditorStore {
     this.afterChange();
   }
   redo() {
+    if (this.fillEdit) return;
     const next = this.future.pop();
     if (!next) return;
     this.past.push({ items: this.items, tapes: this.tapes });
@@ -362,9 +376,11 @@ export class EditorStore {
 
   setTool(tool: Tool) {
     this.several = false;
+    const back = tool === 'select' && this.fillEdit ? [...this.fillEdit.ids] : null; // stopped changing a block: it is still selected
     if (tool === 'measure' || tool === 'fill') this.select([]);
     this.tool = tool;
     this.clearFill();
+    if (back) { this.selection = back; this.frame = this.computeFrame(); }
     this.emit();
   }
 
@@ -474,35 +490,128 @@ export class EditorStore {
   }
 
   // ---------------------------------------------------------------- filling an area
-  private clearFill() { this.fillBox = null; this.fillPreview = []; this.fillLine = null; }
+  private clearFill() { this.fillBox = null; this.fillPreview = []; this.fillLine = null; this.fillFixed = null; if (this.fillEdit) { this.fillEdit = null; this.recomputeConflicts(); } }
 
-  /** What fits in the box: skips anything already there, areas that are off limits, and spots outside the room. */
-  planFill(resourceId: string, o: Pick<FillOptions, 'sections' | 'aisles' | 'aisleWidth' | 'angle' | 'slanted' | 'offset' | 'middleGap' | 'turn'> & { gap: { x: number; y: number } }): FillPlan {
-    const b = this.fillBox!, def = this.lookup(resourceId)!, ppf = this.ppf;
-    const w = (b.maxX - b.minX) / ppf, h = (b.maxY - b.minY) / ppf, cx = (b.minX + b.maxX) / 2, cy = (b.minY + b.maxY) / 2;
-    const near = o.sections === 'left' || o.sections === 'right' || o.sections === 'both' ? this.seatingBeside(o.sections, o.turn, o.aisleWidth) : null;
-    const { spots, ...rest } = fillArea({ ...o, near, w, h, itemW: def.width, itemH: def.height, gapX: o.gap.x, gapY: o.gap.y });
-    const all: DiagramItem[] = spots.map((s) => ({ id: uid(), type: 'resource', resourceId, x: cx + s.x * ppf, y: cy + s.y * ppf, rotation: norm(s.rotation) }));
-    if (all.length > MAX_AT_ONCE) return { ...rest, items: all, skipped: 0, line: null };
-    const [lw, lh] = o.turn % 180 ? [h, w] : [w, h];
-    const at = (x: number) => { const p = rotatePt(x - lw / 2, near!.front - lh / 2, o.turn); return { x: cx + p.x * ppf, y: cy + p.y * ppf }; };
-    const line = near && rest.level ? { a: at(Math.min(0, near.x0)), b: at(Math.max(lw, near.x1)) } : null;
+  /** What goes in the box, or exactly the numbers that were asked for (then the box follows). */
+  planFill(resourceId: string, o: Omit<FillShape, 'itemW' | 'itemH'>, middleGap: number, quarter: number): FillPlan {
+    const def = this.lookup(resourceId)!, ppf = this.ppf;
+    const shape: FillShape = { ...o, itemW: def.width, itemH: def.height };
+    const none: FillPlan = { items: [], skipped: 0, line: null, needsDepth: false, needsFront: 0, level: false, made: null, recipe: null };
+    if (this.fillFixed) {
+      const laid = this.layFill(resourceId, shape, this.fillFixed);
+      if (laid.all.length) this.fillBox = this.fillFixed.turn % 90 ? null : unionAABB(laid.all.map((i) => this.aabb(i)));
+      return { ...none, ...laid, made: this.fillFixed };
+    }
+    const b = this.fillBox;
+    if (!b) return none;
+    const turn = quarter * 90, w = (b.maxX - b.minX) / ppf, h = (b.maxY - b.minY) / ppf, [lw, lh] = turn % 180 ? [h, w] : [w, h];
+    const near = o.sections === 'middle' || o.sections === 'all' ? null : this.seatingBeside(o.sections, turn, o.aisleWidth);
+    const fit = fitFill({ ...shape, w: lw, h: lh, middleGap, near });
+    if (!fit) return none;
+    const at = (x: number, y: number) => { const p = rotatePt(x - lw / 2, y - lh / 2, turn); return { x: (b.minX + b.maxX) / 2 + p.x * ppf, y: (b.minY + b.maxY) / 2 + p.y * ppf }; };
+    const made: FillFixed = { size: fit.size, gap: fit.gap, origin: at(fit.at.x, fit.at.y), turn };
+    const line = near && fit.level ? { a: at(Math.min(0, near.x0), near.front), b: at(Math.max(lw, near.x1), near.front) } : null;
+    return { ...this.layFill(resourceId, { ...shape, aisles: fit.aisles }, made), made, line, needsDepth: fit.needsDepth, needsFront: fit.needsFront, level: fit.level };
+  }
 
-    // things in the way. A shape drawn around the whole box is a background, not an obstacle.
-    const inWay = this.items.filter((i) => {
+  /** Every piece of a block on the floor. Leaves out spots where something already is, areas that are off limits, and spots outside the room. */
+  private layFill(resourceId: string, shape: FillShape, f: FillFixed, ignore = this.fillEdit?.ids): { all: DiagramItem[]; items: DiagramItem[]; skipped: number; recipe: FillRecipe | null } {
+    const def = this.lookup(resourceId)!, ppf = this.ppf;
+    const spots = buildFill(shape, f.size, f.gap);
+    const all: DiagramItem[] = spots.map((s) => {
+      const p = rotatePt(s.x, s.y, f.turn);
+      return { id: uid(), type: 'resource', resourceId, x: f.origin.x + p.x * ppf, y: f.origin.y + p.y * ppf, rotation: norm(s.rotation + f.turn) };
+    });
+    if (!all.length || all.length > MAX_AT_ONCE) return { all, items: all, skipped: 0, recipe: null };
+    const b = unionAABB(all.map((i) => this.aabb(i)));
+    const others = ignore ? this.items.filter((i) => !ignore.has(i.id)) : this.items;
+
+    // things in the way. A shape drawn around all of it is a background, not an obstacle.
+    const inWay = others.filter((i) => {
       if (i.type === 'text' || (i.type === 'shape' && i.shape === 'line')) return false;
       const a = this.aabb(i);
       return aabbOverlap(a, b, 0) && !(i.type === 'shape' && a.minX <= b.minX && a.minY <= b.minY && a.maxX >= b.maxX && a.maxY >= b.maxY);
     }).map((i) => ({ box: this.aabb(i), polys: this.polys(i) }));
-    const tables = hasTable(def, this.lookup) ? tablePieces(this.items, this.lookup, ppf) : [];
+    const tables = hasTable(def, this.lookup) ? tablePieces(others, this.lookup, ppf) : [];
     const offLimits = findConflicts({ items: all, lookup: this.lookup, ppf, zones: this.map.zones, bounds: this.map.imgW ? this.bounds : null });
-    const items = all.filter((i) => {
+    let anchor: FillRecipe['anchor'] | null = null;
+    const items = all.filter((i, n) => {
       if (offLimits.has(i.id)) return false;
       const polys = this.polys(i), box = polyAABB(polys);
       if (inWay.some((o) => aabbOverlap(o.box, box) && o.polys.some((p) => polys.some((q) => polysOverlap(p, q))))) return false;
-      return !tables.length || !tablePieces([i], this.lookup, ppf).some((t) => tableNear(t, tables, this.tableSpace, ppf));
+      if (tables.length && tablePieces([i], this.lookup, ppf).some((t) => tableNear(t, tables, this.tableSpace, ppf))) return false;
+      anchor ??= { id: i.id, x: spots[n].x, y: spots[n].y, rotation: spots[n].rotation };
+      return true;
     });
-    return { ...rest, items, skipped: all.length - items.length, line };
+    const { itemW: _w, itemH: _h, ...rest } = shape;
+    return { all, items, skipped: all.length - items.length, recipe: anchor && { resourceId, shape: rest, size: f.size, gap: f.gap, anchor } };
+  }
+
+  /** The box was dragged somewhere else. Exact numbers move along. */
+  moveFillBox(box: AABB) {
+    const was = this.fillBox;
+    if (was && this.fillFixed) this.fillFixed = { ...this.fillFixed, origin: { x: this.fillFixed.origin.x + box.minX - was.minX, y: this.fillFixed.origin.y + box.minY - was.minY } };
+    this.fillBox = box;
+  }
+
+  /** The filled block that is selected, if its rows can still be changed. */
+  get selectedFill(): { groupId: string; recipe: FillRecipe; fixed: FillFixed } | null {
+    if (!this.selectionIsGroup || this.selectionLocked) return null;
+    const groupId = this.selectedItems[0].groupId!, recipe = this.fills[groupId], piece = recipe && this.itemById(recipe.anchor.id);
+    if (!piece || piece.groupId !== groupId || !this.lookup(recipe.resourceId)) return null;
+    const turn = norm(piece.rotation - recipe.anchor.rotation), p = rotatePt(recipe.anchor.x, recipe.anchor.y, turn);
+    const quarter = Math.round(turn / 90) * 90;
+    return { groupId, recipe, fixed: { size: recipe.size, gap: recipe.gap, turn: Math.abs(turn - quarter) < 0.01 ? quarter % 360 : turn, origin: { x: piece.x - p.x * this.ppf, y: piece.y - p.y * this.ppf } } };
+  }
+
+  /** Other numbers of rows or seats for the selected block, right away. */
+  resizeFill(size: FillSize) {
+    const f = this.selectedFill;
+    if (!f) return;
+    const def = this.lookup(f.recipe.resourceId)!, ids = new Set(this.selection);
+    const laid = this.layFill(f.recipe.resourceId, { ...f.recipe.shape, itemW: def.width, itemH: def.height }, { ...f.fixed, size }, ids);
+    if (laid.all.length > MAX_AT_ONCE) { this.onMessage(`${MAX_AT_ONCE} at a time is the most.`); return; }
+    if (laid.items.length && laid.recipe) this.putFill(laid.items, laid.recipe, ids, 'resize-fill');
+  }
+
+  /** Change the angle, aisles and everything else of the selected block. */
+  startFillEdit(): boolean {
+    const f = this.selectedFill;
+    if (!f) return false;
+    const { recipe: { shape, gap, resourceId }, fixed } = f, def = this.lookup(resourceId)!, ids = new Set(this.selection), was = this.fillChoices;
+    this.setTool('fill');
+    this.fillEdit = { groupId: f.groupId, ids, recipe: f.recipe };
+    this.fillFixed = fixed;
+    this.fillChoices = {
+      ...was, sections: shape.sections, angle: shape.angle, slanted: shape.slanted, offset: shape.offset, aisleWidth: shape.aisleWidth,
+      ...(shape.sections === 'middle' ? { aisles: shape.aisles } : shape.sections === 'all' ? { aislesAll: shape.aisles } : { aislesSide: shape.aisles }),
+      middleGap: gap || was.middleGap, turn: Math.round(fixed.turn / 90) % 4,
+      ...(isChair(def) ? { rowGap: shape.gapY, chairGap: shape.gapX } : hasTable(def, this.lookup) ? {} : { gap: shape.gapX }),
+    };
+    this.recomputeConflicts();
+    this.emit();
+    return true;
+  }
+
+  /** Another kind of sections. A block that is being changed keeps its numbers as far as they go. */
+  setFillSections(to: Sections) {
+    const f = this.fillFixed;
+    if (!f || (!this.fillEdit && this.fillBox)) { this.fillFixed = null; return; } // fits the box again
+    const { middle, left, right } = f.size;
+    const side = left ?? right ?? { rows: middle!.rows, n: Math.max(1, Math.round(middle!.n / 2)) };
+    this.fillFixed = { ...f, gap: to === 'both' ? this.fillChoices.middleGap : 0, size: {
+      ...(to === 'middle' || to === 'all' ? { middle: middle ?? side } : {}),
+      ...(to === 'left' || to === 'both' || to === 'all' ? { left: left ?? side } : {}),
+      ...(to === 'right' || to === 'both' || to === 'all' ? { right: right ?? side } : {}),
+    } };
+  }
+  /** A quarter turn, around the middle of the block. */
+  turnFill() {
+    const f = this.fillFixed;
+    if (!f) return;
+    const b = this.fillBox ?? unionAABB(this.fillPreview.map((i) => this.aabb(i))), cx = (b.minX + b.maxX) / 2, cy = (b.minY + b.maxY) / 2;
+    const p = rotatePt(f.origin.x - cx, f.origin.y - cy, 90);
+    this.fillFixed = { ...f, turn: norm(f.turn + 90), origin: { x: cx + p.x, y: cy + p.y } };
   }
 
   /** Straight rows that angled sections belong next to: the box reaches up to them, over their edge, or around them. */
@@ -511,7 +620,7 @@ export class EditorStore {
     const [w, h] = turn % 180 ? [(b.maxY - b.minY) / ppf, (b.maxX - b.minX) / ppf] : [(b.maxX - b.minX) / ppf, (b.maxY - b.minY) / ppf];
     const reach = aisle + 3;
     const seats: { x0: number; x1: number; front: number }[] = [];
-    for (const i of this.items) {
+    for (const i of this.liveItems) {
       if (i.type !== 'resource' || Math.abs(norm(i.rotation - turn + 180) - 180) > 1) continue;
       const def = this.lookup(i.resourceId);
       if (!def || !isChair(def)) continue;
@@ -529,13 +638,20 @@ export class EditorStore {
   }
 
   /** Put the planned furniture in the room, as one group. */
-  placeFill(): boolean {
-    const fresh = this.fillPreview;
-    const msg = checkInventory(fresh.flatMap((i) => (i.type === 'resource' ? [i.resourceId] : [])), this.items, this.lookup);
+  placeFill(recipe: FillRecipe | null): boolean {
+    return this.putFill(this.fillPreview, recipe, this.fillEdit?.ids);
+  }
+
+  private putFill(fresh: DiagramItem[], recipe: FillRecipe | null, instead?: Set<string>, coalesce?: string): boolean {
+    const rest = instead ? this.items.filter((i) => !instead.has(i.id)) : this.items;
+    const msg = checkInventory(fresh.flatMap((i) => (i.type === 'resource' ? [i.resourceId] : [])), rest, this.lookup);
     if (msg) { this.onMessage(msg); return false; }
-    const groupId = fresh.length > 1 ? uid() : undefined;
-    this.commit([...this.items, ...fresh.map((i) => ({ ...i, groupId }))]);
-    this.selection = fresh.map((i) => i.id);
+    const groupId = fresh.length > 1 ? uid() : undefined; // always a new one, so undo finds the old numbers again
+    if (groupId && recipe) this.fills[groupId] = recipe;
+    const was = instead ? this.items.findIndex((i) => instead.has(i.id)) : -1, layer = was < 0 ? rest.length : was; // stays at the same height in the pile
+    const placed = fresh.map((i) => ({ ...i, groupId }));
+    this.commit([...rest.slice(0, layer), ...placed, ...rest.slice(layer)], { coalesce });
+    this.selection = placed.map((i) => i.id);
     this.frame = this.computeFrame();
     this.emit();
     return true;
@@ -641,7 +757,9 @@ export class EditorStore {
       const n = { ...i, id: uid(), locked: undefined } as DiagramItem;
       if (i.groupId) {
         if (!groupMap.has(i.groupId)) groupMap.set(i.groupId, uid());
-        n.groupId = groupMap.get(i.groupId);
+        n.groupId = groupMap.get(i.groupId)!;
+        const recipe = this.fills[i.groupId];
+        if (recipe?.anchor.id === i.id) this.fills[n.groupId] = { ...recipe, anchor: { ...recipe.anchor, id: n.id } };
       }
       return n;
     });
@@ -779,7 +897,9 @@ export class EditorStore {
       const d = this.resourceById.get(id) ?? this.lookup(id);
       if (d) snaps[id] = d;
     }
-    return { items: this.items, resourceSnapshots: snaps, tapes: this.tapes.length ? this.tapes : undefined, roomConfigVersion: this.room.configVersion, mapW: this.map.imgW || undefined, map: mapRef(this.map) };
+    const groups = new Set(this.items.map((i) => i.groupId));
+    const fills = Object.fromEntries(Object.entries(this.fills).filter(([g]) => groups.has(g)));
+    return { items: this.items, resourceSnapshots: snaps, fills: Object.keys(fills).length ? fills : undefined, tapes: this.tapes.length ? this.tapes : undefined, roomConfigVersion: this.room.configVersion, mapW: this.map.imgW || undefined, map: mapRef(this.map) };
   }
 }
 

@@ -693,6 +693,10 @@ kbd { padding: 2px 8px; border: 1px solid var(--border-strong); border-bottom-wi
 .fill-shapes button.on { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
 .fill-shapes svg { width: 60px; height: 29px; }
 .fill-steps { display: grid; grid-template-columns: 1fr 1fr; column-gap: var(--space-3); padding-top: var(--space-2); }
+.fill-numbers { display: grid; grid-template-columns: 1fr 1fr; column-gap: var(--space-3); }
+.fill-numbers > :last-child { grid-column: 1 / -1; display: grid; grid-template-columns: 1fr 1fr; align-items: center; column-gap: var(--space-3); }
+.fill-numbers > :last-child .field-label { margin: 0; }
+.fill-card { margin-bottom: var(--space-3); }
 .fill-turn { width: 100%; justify-content: center; }
 .fill-turn i { display: grid; place-items: center; transition: transform 200ms var(--ease); }
 .fill-foot { display: flex; flex-wrap: wrap; gap: var(--space-2); }

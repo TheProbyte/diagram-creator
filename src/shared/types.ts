@@ -8,6 +8,8 @@
 //    map pixels, so recalibrating a room fixes furniture size without moving
 //    anything off its spot on the floor plan.
 
+import type { FillShape, FillSize } from './fill';
+
 export type Role = 'user' | 'manager';
 
 /** Someone who has signed in, as managers see them. `fixed`: always a manager, set in the site settings. */
@@ -175,6 +177,16 @@ export type DiagramItem = ResourceItem | TextItem | ShapeItem;
 /** A measurement left on the diagram, in map px. Furniture snaps to it. Never printed on the setup sheet. */
 export interface Tape { id: string; a: { x: number; y: number }; b: { x: number; y: number } }
 
+/** A block of furniture made with Fill area. It can be moved and turned; `anchor` is one of its pieces, to find it back. */
+export interface FillRecipe {
+  resourceId: string;
+  shape: Omit<FillShape, 'itemW' | 'itemH'>;
+  size: FillSize;
+  gap: number;
+  /** That piece, and its spot in the layout (feet). */
+  anchor: { id: string; x: number; y: number; rotation: number };
+}
+
 export interface DiagramDoc {
   items: DiagramItem[]; // array order = layer order (first = bottom)
   /** Appearance of every resource used, so old diagrams survive resource deletion. */
@@ -184,6 +196,8 @@ export interface DiagramDoc {
   /** Original map width when last saved; if a manager replaces the map with a
    *  different resolution, positions are rescaled on open. */
   mapW?: number;
+  /** How each filled block was made, by group, so its rows and seats can still be changed. */
+  fills?: Record<string, FillRecipe>;
   /** The map it was last arranged on. When the room's map is different, opening the diagram offers to move it over. */
   map?: MapRef;
 }

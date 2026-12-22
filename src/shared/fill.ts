@@ -1,16 +1,15 @@
-// Layout math for "Fill area": as many rows as fit in a box. All in feet.
-// Worked out with the stage at the top (y grows away from it), then turned.
+// Layout math for "Fill area". All in feet, with the stage at the top (y grows away from it).
+// `fitFill` finds how many rows and seats fit in a box; `buildFill` places any number of them.
 import { rotatePt } from './geometry';
 
-/** Which seating sections go in the box. Left and right are angled toward the middle. */
+/** Which seating sections there are. Left and right are angled toward the middle. */
 export type Sections = 'middle' | 'left' | 'right' | 'both' | 'all';
 export type Aisles = 0 | 1 | 2 | 3 | 4 | 5;
 
 /** Straight seating that is already there: its two sides and its front row, measured from the box's front left corner. */
 export interface Neighbor { x0: number; x1: number; front: number }
 
-export interface FillOptions {
-  w: number; h: number; // the box
+export interface FillShape {
   itemW: number; itemH: number;
   gapX: number; gapY: number; // between neighbors, and between rows
   sections: Sections;
@@ -21,21 +20,25 @@ export interface FillOptions {
   angle: number;
   /** Angled sections. false: the aisle runs straight to the stage. true: the whole section is turned, aisle too. */
   slanted: boolean;
-  /** Every second row sits half a place over, so nobody is right behind someone. */
+  /** Straight rows only: every second one sits half a place over, so nobody is right behind someone. */
   offset: boolean;
-  /** Only left and right: the space between them. */
-  middleGap: number;
-  turn: number; // which way they face: 0 up, 90 right, 180 down, 270 left
-  near?: Neighbor | null;
 }
 
+export interface SectionSize { rows: number; n: number } // n = in each row
+/** The numbers people can change. Only the sections that are used are there. */
+export interface FillSize { middle?: SectionSize; left?: SectionSize; right?: SectionSize; /** left out at the back, for totals that don't divide evenly */ short?: number }
+
+/** Measured from the front of the aisle: beside a single angled section, or in the middle of everything else. */
 export interface Spot { x: number; y: number; rotation: number }
-export interface FillResult {
-  /** Centers relative to the middle of the box. */
-  spots: Spot[];
-  /** For one section on its own. */
-  rows: number;
-  perRow: number;
+
+export interface FillFit {
+  size: FillSize;
+  /** Fewer than asked for when the box is too narrow. */
+  aisles: Aisles;
+  /** Between the left and right sections, when there is no middle one. */
+  gap: number;
+  /** Where the spots are measured from, in the box. */
+  at: { x: number; y: number };
   /** An angled section would be wider if the box was deeper. */
   needsDepth: boolean;
   /** How much farther forward the box has to reach for the front rows to be level with the seating next to it. */
@@ -45,10 +48,13 @@ export interface FillResult {
 }
 
 const EPS = 1e-6, MOST = 200;
-const NOTHING: FillResult = { spots: [], rows: 0, perRow: 0, needsDepth: false, needsFront: 0, level: false };
+export const hasOffset = (s: Sections) => s === 'middle' || s === 'all';
 
 /** Aisle choices that make sense for each kind of layout. */
 export const aisleChoices = (s: Sections): Aisles[] => (s === 'middle' ? [0, 1, 2, 3, 4, 5] : s === 'all' ? [2, 3, 4, 5] : s === 'both' ? [] : [0, 1, 2]);
+/** Aisles that run through the middle section, and through an angled one. */
+const inMiddle = (o: FillShape) => (o.sections === 'all' ? Math.max(0, o.aisles - 2) : o.aisles);
+const inSide = (o: FillShape) => (o.sections === 'left' || o.sections === 'right' ? o.aisles : 0);
 
 /** Share a row out over its sections as evenly as possible; the outer ones get any extra. */
 function share(total: number, sections: number): number[] {
@@ -57,78 +63,88 @@ function share(total: number, sections: number): number[] {
   return out;
 }
 
-/** Where each piece starts along a row, with aisles between the sections. `step` is the extra an aisle adds. */
-function along(n: number, sections: number, pitch: number, step: number): number[] {
+/** Where each piece starts along a row. `step` is the extra an aisle adds. */
+function along(n: number, aisles: number, pitch: number, step: number): number[] {
   const out: number[] = [];
   let at = 0;
-  share(n, sections).forEach((k, s) => { if (s) at += step; for (let i = 0; i < k; i++, at += pitch) out.push(at); });
+  share(n, Math.min(aisles + 1, n)).forEach((k, s) => { if (s) at += step; for (let i = 0; i < k; i++, at += pitch) out.push(at); });
   return out;
 }
 
-type Base = Omit<FillOptions, 'turn' | 'sections' | 'near' | 'w' | 'h' | 'middleGap'>;
+const aisle = (o: FillShape) => Math.max(o.aisleWidth, o.gapX);
 
-/** Rows that face straight ahead, in a space `w` wide. */
-function straight(o: Base, w: number, h: number, aisles: number): { w: number; n: number; rows: number; spots: Spot[] } | null {
-  const pitch = o.itemW + o.gapX, half = o.offset ? pitch / 2 : 0;
-  const rows = Math.min(MOST, Math.floor((h + o.gapY) / (o.itemH + o.gapY) + EPS));
-  if (rows < 1) return null;
-  for (let a = aisles; a >= 0; a--) {
-    const step = o.aisleWidth - o.gapX + half; // offset rows reach into the aisle, so it is made that much wider
-    const n = Math.min(MOST, Math.floor((w - half - a * step + o.gapX) / pitch + EPS));
-    if (n < a + 1) continue; // too narrow for this many aisles
-    const xs = along(n, a + 1, pitch, step), spots: Spot[] = [];
-    for (let r = 0; r < rows; r++) for (const x of xs) spots.push({ x: x + o.itemW / 2 + (r % 2 ? half : 0), y: r * (o.itemH + o.gapY) + o.itemH / 2, rotation: 0 });
-    return { w: xs[n - 1] + o.itemW + half, n, rows, spots };
-  }
-  return null;
-}
-
-/** One angled section, measured outward from its aisle (u) and back from its front corner on the aisle (v). */
-function angled(o: Base, aisles: number) {
-  const s = Math.sin((o.angle * Math.PI) / 180), c = Math.cos((o.angle * Math.PI) / 180);
-  const pitch = o.itemW + o.gapX, pitchY = o.itemH + o.gapY, W = o.itemW, H = o.itemH;
-  // straight aisle: each row drops straight back, just far enough to keep the same space between rows
-  const backU = o.slanted ? s * pitchY : 0, backV = o.slanted ? c * pitchY : pitchY / c;
-  // A row that drops straight back also slips sideways past the one in front. Undo that, so it is half a place over every time.
-  const slip = o.slanted ? 0 : pitchY * (s / c);
-  const push = (r: number) => (o.offset ? (((r % 2) * pitch) / 2 + r * slip + EPS) % pitch - EPS : 0);
-  const most = !o.offset ? 0 : o.slanted ? pitch / 2 : pitch;
-  let step = (o.slanted ? o.aisleWidth : (o.aisleWidth + H * s) / c) - o.gapX + most;
-  if (o.offset && !o.slanted) step = Math.ceil(step / pitch - EPS) * pitch; // keeps rows half a place over across the aisle too
-  const reach = (n: number) => { const x = along(n, aisles + 1, pitch, step); return x[n - 1]; };
+/** Rows that face straight ahead. */
+function straight(o: FillShape) {
+  const pitch = o.itemW + o.gapX, pitchY = o.itemH + o.gapY, half = o.offset ? pitch / 2 : 0;
+  const step = aisle(o) - o.gapX + half; // offset rows reach into the aisle, so it is made that much wider
+  const width = (n: number, aisles: number) => { const x = along(n, aisles, pitch, step); return x[x.length - 1] + o.itemW + half; };
   return {
-    fewest: aisles + 1,
-    /** How far the outer end reaches ahead of the aisle corner (the front row, or a longer offset row behind it). */
-    ahead: (n: number) => Math.max(...[0, 1, 2, 3].map((r) => (reach(n) + push(r) + W) * s - r * backV)),
-    width: (n: number, rows: number) => (reach(n) + (rows > 1 ? most : 0) + W) * c + H * s + (rows - 1) * backU,
-    /** Rows that fit in `deep` feet behind the aisle corner. */
-    rows: (deep: number) => Math.min(MOST, Math.floor((deep - H * c) / backV + EPS) + 1),
-    /** Rows that fit side to side: offset rows need a little more, and a turned section gets wider with every row. */
-    rowsAcross: (n: number, w: number) => ((reach(n) + most + W) * c + H * s > w + EPS ? 1 : !o.slanted || !s ? MOST : Math.floor((w - (reach(n) + most + W) * c - H * s) / backU + EPS) + 1),
-    spots(n: number, rows: number, dir: -1 | 1, edge: number, front: number): Spot[] {
-      const xs = along(n, aisles + 1, pitch, step), out: Spot[] = [];
-      const u0 = (W * c + H * s) / 2, v0 = (H * c - W * s) / 2;
-      for (let r = 0; r < rows; r++) for (const x of xs) {
-        const a = x + push(r);
-        out.push({ x: edge + dir * (u0 + a * c + r * backU), y: front + v0 - a * s + r * backV, rotation: -dir * o.angle });
-      }
-      return out;
+    width,
+    fit(w: number, h: number, aisles: number): SectionSize | null {
+      const rows = Math.min(MOST, Math.floor((h + o.gapY) / pitchY + EPS)), n = Math.min(MOST, Math.floor((w - half - aisles * step + o.gapX) / pitch + EPS));
+      return rows > 0 && n > aisles ? { rows, n } : null;
+    },
+    /** Centered on x = 0, front at y = 0. */
+    row(n: number, aisles: number, r: number): Spot[] {
+      const x0 = -width(n, aisles) / 2 + o.itemW / 2 + (r % 2 ? half : 0);
+      return along(n, aisles, pitch, step).map((x) => ({ x: x0 + x, y: r * pitchY + o.itemH / 2, rotation: 0 }));
     },
   };
 }
 
-interface Fit { n: number; rows: number; front: number; level: boolean; needsDepth: boolean; needsFront: number }
+/** One angled section. Its aisle is at x = 0 and its front corner on the aisle at y = 0. */
+function angled(o: FillShape) {
+  const s = Math.sin((o.angle * Math.PI) / 180), c = Math.cos((o.angle * Math.PI) / 180);
+  const pitch = o.itemW + o.gapX, pitchY = o.itemH + o.gapY, W = o.itemW, H = o.itemH, aisles = inSide(o);
+  // straight aisle: each row drops straight back, just far enough to keep the same space between rows
+  const backU = o.slanted ? s * pitchY : 0, backV = o.slanted ? c * pitchY : pitchY / c;
+  const step = (o.slanted ? aisle(o) : (aisle(o) + H * s) / c) - o.gapX;
+  const reach = (n: number) => { const x = along(n, aisles, pitch, step); return x[x.length - 1]; };
+  return {
+    fewest: aisles + 1,
+    /** How far the front row's outer end reaches ahead of the aisle corner. */
+    ahead: (n: number) => (reach(n) + W) * s,
+    width: (n: number, rows: number) => (reach(n) + W) * c + H * s + (rows - 1) * backU,
+    /** Rows that fit in `deep` feet behind the aisle corner. */
+    rows: (deep: number) => Math.min(MOST, Math.floor((deep - H * c) / backV + EPS) + 1),
+    /** Rows that fit side to side: a turned section gets wider with every row. */
+    rowsAcross: (n: number, w: number) => (!backU ? MOST : Math.floor((w - (reach(n) + W) * c - H * s) / backU + EPS) + 1),
+    row(n: number, r: number, dir: -1 | 1): Spot[] {
+      const u0 = (W * c + H * s) / 2 + r * backU, v0 = (H * c - W * s) / 2 + r * backV;
+      return along(n, aisles, pitch, step).map((a) => ({ x: dir * (u0 + a * c), y: v0 - a * s, rotation: -dir * o.angle }));
+    },
+  };
+}
+
+/** Every place, for these numbers of rows and seats. */
+export function buildFill(o: FillShape, size: FillSize, gap: number): Spot[] {
+  const m = straight(o), g = angled(o);
+  const out: (Spot & { back: number; out: number })[] = [];
+  const add = (part: SectionSize | undefined, row: (n: number, r: number) => Spot[], shift = 0) => {
+    for (let r = 0; part && r < part.rows; r++) for (const s of row(part.n, r)) out.push({ ...s, x: s.x + shift, back: part.rows - r, out: Math.abs(s.x + shift) });
+  };
+  add(size.middle, (n, r) => m.row(n, inMiddle(o), r));
+  const edge = o.sections === 'both' ? gap / 2 : o.sections === 'all' && size.middle ? m.width(size.middle.n, inMiddle(o)) / 2 + aisle(o) : 0;
+  add(size.left, (n, r) => g.row(n, r, -1), -edge);
+  add(size.right, (n, r) => g.row(n, r, 1), edge);
+  if (!size.short) return out;
+  // each section's back row empties first, starting with the places farthest from the center
+  const drop = new Set([...out].sort((a, b) => a.back - b.back || b.out - a.out).slice(0, size.short));
+  return out.filter((s) => !drop.has(s));
+}
+
+interface SideFit extends SectionSize { front: number; level: boolean; needsDepth: boolean; needsFront: number }
 /** The angled section with the most places in a space `w` wide. Prefers one whose front is level with the seating next to it. */
-function fitSide(o: Base, aisles: number, w: number, h: number, level: number | null): Fit | null {
-  const g = angled(o, aisles);
-  let best: Fit | null = null, bestLevel: Fit | null = null, widest = 0;
+function fitSide(o: FillShape, w: number, h: number, level: number | null): SideFit | null {
+  const g = angled(o);
+  let best: SideFit | null = null, bestLevel: SideFit | null = null, widest = 0;
   for (let n = g.fewest; n <= MOST && g.width(n, 1) <= w + EPS; n++) {
     widest = n;
     const first = g.ahead(n), lined = level !== null && level >= first - EPS;
     const front = lined ? level! : first;
     const rows = Math.min(g.rows(h - front), g.rowsAcross(n, w));
     if (rows < 1) continue;
-    const f: Fit = { n, rows, front, level: lined, needsDepth: false, needsFront: lined || level === null ? 0 : first - level };
+    const f: SideFit = { n, rows, front, level: lined, needsDepth: false, needsFront: lined || level === null ? 0 : first - level };
     if (!best || n * rows >= best.n * best.rows) best = f;
     if (lined && (!bestLevel || n * rows >= bestLevel.n * bestLevel.rows)) bestLevel = f;
   }
@@ -136,57 +152,68 @@ function fitSide(o: Base, aisles: number, w: number, h: number, level: number | 
   return f && { ...f, needsDepth: !o.slanted && f.n < widest };
 }
 
-function layout(o: FillOptions, w: number, h: number): FillResult {
-  const base: Base = { ...o, aisleWidth: Math.max(o.aisleWidth, o.gapX) };
-  const A = base.aisleWidth, near = o.near;
-  if (o.sections === 'middle' || !o.angle) {
-    const m = straight(base, w, h, o.aisles);
-    return m ? { ...NOTHING, spots: m.spots.map((s) => ({ ...s, x: s.x + (w - m.w) / 2 })), rows: m.rows, perRow: m.n } : NOTHING;
-  }
-
-  if (o.sections !== 'all') {
-    const sides: (-1 | 1)[] = o.sections === 'left' ? [-1] : o.sections === 'right' ? [1] : [-1, 1];
-    const inner = Math.max(o.aisles, 0), out = { ...NOTHING, spots: [] as Spot[], level: !!near };
-    for (const dir of sides) {
-      // the edge on the aisle: beside the seating that is there, or the edge of the box
-      const open = o.sections !== 'both' ? (dir < 0 ? w : 0) : w / 2 + (dir * o.middleGap) / 2;
-      const edge = !near ? open : dir < 0 ? Math.min(o.sections === 'both' ? w : open, near.x0 - A) : Math.max(o.sections === 'both' ? 0 : open, near.x1 + A);
-      const f = fitSide(base, o.sections === 'both' ? 0 : inner, dir < 0 ? edge : w - edge, h, near ? near.front : null);
-      if (!f) { out.level = false; continue; }
-      out.spots.push(...angled(base, o.sections === 'both' ? 0 : inner).spots(f.n, f.rows, dir, edge, f.front));
-      out.rows = f.rows; out.perRow = f.n;
-      out.needsDepth ||= f.needsDepth;
-      out.needsFront = Math.max(out.needsFront, f.needsFront);
-      out.level &&= f.level;
+/** As much as fits in a box. */
+export function fitFill(o: FillShape & { w: number; h: number; middleGap: number; near?: Neighbor | null }): FillFit | null {
+  const { w, h, near } = o, A = aisle(o), m = straight(o), g = angled(o);
+  const plain = { aisles: o.aisles, gap: 0, needsDepth: false, needsFront: 0, level: false };
+  if (o.sections === 'middle') {
+    for (let aisles = o.aisles; aisles >= 0; aisles--) { // too narrow for this many aisles: try fewer
+      const middle = m.fit(w, h, aisles);
+      if (middle) return { ...plain, aisles: aisles as Aisles, size: { middle }, at: { x: w / 2, y: 0 } };
     }
-    return out;
+    return null;
+  }
+  if (o.sections === 'left' || o.sections === 'right') {
+    // the edge on the aisle: beside the seating that is there, or the edge of the box
+    const left = o.sections === 'left';
+    const x = left ? Math.min(w, near ? near.x0 - A : w) : Math.max(0, near ? near.x1 + A : 0);
+    const f = fitSide(o, left ? x : w - x, h, near ? near.front : null);
+    return f && { ...plain, size: { [o.sections]: { rows: f.rows, n: f.n } }, at: { x, y: f.front }, needsDepth: f.needsDepth, needsFront: f.needsFront, level: f.level };
+  }
+  if (o.sections === 'both') {
+    const x0 = near ? near.x0 - A : (w - o.middleGap) / 2, x1 = near ? near.x1 + A : (w + o.middleGap) / 2;
+    const l = fitSide(o, x0, h, near ? near.front : null), r = fitSide(o, w - x1, h, near ? near.front : null);
+    if (!l || !r) return null;
+    const front = Math.max(l.front, r.front); // both start level
+    const part = (f: SideFit) => ({ n: f.n, rows: Math.max(1, Math.min(f.rows, g.rows(h - front))) });
+    return { ...plain, size: { left: part(l), right: part(r) }, gap: x1 - x0, at: { x: (x0 + x1) / 2, y: front }, needsDepth: l.needsDepth || r.needsDepth, needsFront: Math.max(l.needsFront, r.needsFront), level: l.level && r.level };
   }
 
   // a straight middle with an angled section on each side, all level at the front
-  const g = angled(base, 0);
-  let best: { off: number; spots: Spot[] } | null = null;
-  for (let middles = Math.max(1, o.aisles - 1); middles >= 1 && !best; middles--) {
+  for (let aisles = inMiddle(o); aisles >= 0; aisles--) {
+    let best: { off: number; fit: FillFit } | null = null;
     for (let n = 1; n <= MOST; n++) {
       const front = g.ahead(n);
       if (front > h * 0.5) break; // the middle keeps at least half the depth
       const rows = g.rows(h - front);
       if (rows < 1) break;
-      const side = g.width(n, rows), m = straight(base, w - 2 * (side + A), h - front, middles - 1);
-      if (!m || m.n < middles) break;
-      const off = Math.abs(n - m.n / middles);
+      const middle = m.fit(w - 2 * (g.width(n, rows) + A), h - front, aisles);
+      if (!middle) break;
+      const off = Math.abs(n - middle.n / (aisles + 1));
       if (best && off >= best.off) break; // sections as even as they get
-      const x = (w - m.w) / 2;
-      best = { off, spots: [
-        ...m.spots.map((s) => ({ ...s, x: s.x + x, y: s.y + front })),
-        ...g.spots(n, rows, -1, x - A, front), ...g.spots(n, rows, 1, x + m.w + A, front),
-      ] };
+      best = { off, fit: { ...plain, aisles: (aisles + 2) as Aisles, size: { middle, left: { rows, n }, right: { rows, n } }, at: { x: w / 2, y: front } } };
     }
+    if (best) return best.fit;
   }
-  return best ? { ...NOTHING, spots: best.spots } : NOTHING;
+  return null;
 }
 
-export function fillArea(o: FillOptions): FillResult {
-  const [w, h] = o.turn % 180 ? [o.h, o.w] : [o.w, o.h];
-  const r = layout(o, w, h);
-  return { ...r, spots: r.spots.map((s) => ({ ...rotatePt(s.x - w / 2, s.y - h / 2, o.turn), rotation: s.rotation + o.turn })) };
+const parts = (s: FillSize) => [s.middle, s.left, s.right].filter((p): p is SectionSize => !!p);
+export const fillCount = (s: FillSize) => parts(s).reduce((n, p) => n + p.rows * p.n, 0) - (s.short ?? 0);
+
+/** The same sections with this many places in total: rows come or go at the back, and the last one can be part full. */
+export function withTotal(size: FillSize, total: number): FillSize {
+  const all = parts(size), want = Math.max(1, total);
+  const count = (d: number) => all.reduce((n, p) => n + Math.max(1, p.rows + d) * p.n, 0);
+  let d = 0;
+  while (d < MOST && count(d) < want) d++;
+  while (d > -MOST && count(d - 1) >= want && count(d - 1) < count(d)) d--;
+  const grow = (p?: SectionSize) => p && { ...p, rows: Math.max(1, p.rows + d) };
+  const middle = grow(size.middle), left = grow(size.left), right = grow(size.right);
+  let short = Math.max(0, count(d) - want);
+  // the sides' back rows empty first: a whole one that is left out is a row less
+  const sides = [left, right].filter((p): p is SectionSize => !!p), n = sides.reduce((t, p) => t + p.n, 0);
+  while (middle && n && short >= n && sides.every((p) => p.rows > 1)) { sides.forEach((p) => p.rows--); short -= n; }
+  return { middle, left, right, short };
 }
+
