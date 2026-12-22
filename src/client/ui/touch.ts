@@ -14,48 +14,75 @@ export function useMedia(query: string) {
   );
 }
 
-/** Drag a bottom sheet down to close it: from its top edge anywhere, or from its contents once they're scrolled to the top. */
+/** Drag a bottom sheet down to close it: from its top edge anywhere, or from its contents once they're
+    scrolled to the top. The dark background fades with your finger, and letting go carries on at your speed. */
 export function useSwipeDown(ref: RefObject<HTMLElement>, onClose: () => void, query: string) {
   const close = useRef(onClose);
   close.current = onClose;
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
-    let y0 = 0, x0 = 0, t0 = 0, dy = 0, state: 'idle' | 'ready' | 'dragging' = 'idle';
+    let y0 = 0, x0 = 0, dy = 0, speed = 0, lastY = 0, lastT = 0, height = 1, dark = 0;
+    let state: 'idle' | 'ready' | 'dragging' | 'settling' = 'idle';
+    let shade: HTMLElement | null = null;
+    const place = (y: number) => {
+      el.style.transform = `translateY(${y}px)`;
+      if (shade) shade.style.backgroundColor = `rgba(10, 10, 10, ${dark * (1 - y / height)})`;
+    };
+    const ease = (how: string) => {
+      el.style.transition = how && `transform ${how}`;
+      if (shade) shade.style.transition = how && `background-color ${how}`;
+    };
     const start = (e: TouchEvent) => {
       const t = e.target as HTMLElement;
+      if (state === 'settling') return;
       state = 'idle';
       if (e.touches.length > 1 || !matchMedia(query).matches || t.closest('input[type=range], .numslider-pop')) return;
       if (!t.closest('.sheet-head, .modal-head')) {
         for (let n: HTMLElement | null = t; n; n = n.parentElement) { if (n.scrollTop > 0) return; if (n === el) break; }
       }
       state = 'ready';
-      y0 = e.touches[0].clientY; x0 = e.touches[0].clientX; t0 = performance.now(); dy = 0;
+      y0 = e.touches[0].clientY; x0 = e.touches[0].clientX; dy = 0;
     };
     const move = (e: TouchEvent) => {
-      if (state === 'idle') return;
-      dy = e.touches[0].clientY - y0;
+      if (state !== 'ready' && state !== 'dragging') return;
+      const y = e.touches[0].clientY, now = performance.now();
       if (state === 'ready') {
-        const dx = Math.abs(e.touches[0].clientX - x0);
-        if (Math.max(dx, Math.abs(dy)) < 8) return;
-        if (dy <= dx) { state = 'idle'; return; } // scrolling, or a sideways swipe
+        const dx = Math.abs(e.touches[0].clientX - x0), down = y - y0;
+        if (down > 0 && down >= dx && e.cancelable) e.preventDefault(); // or the list starts bouncing underneath
+        if (Math.max(dx, Math.abs(down)) < 5) return;
+        if (down <= dx) { state = 'idle'; return; } // scrolling, or a sideways swipe
         state = 'dragging';
+        y0 = y; lastY = y; lastT = now; speed = 0; // start from here, so it doesn't jump
+        height = el.offsetHeight;
+        const backdrop = el.closest<HTMLElement>('.modal-backdrop');
+        shade = backdrop ?? el.parentElement!.querySelector<HTMLElement>('.sheet-cover.on');
+        dark = backdrop ? 0.42 : 0.28;
         el.style.animation = 'none';
-        el.style.transition = 'none';
+        if (backdrop) backdrop.style.animation = 'none';
+        ease('none');
       }
       if (e.cancelable) e.preventDefault();
-      el.style.transform = `translateY(${Math.max(0, dy)}px)`;
+      dy = Math.max(0, y - y0);
+      if (now > lastT) { speed = speed * 0.4 + ((y - lastY) / (now - lastT)) * 0.6; lastY = y; lastT = now; }
+      place(dy);
     };
     const end = () => {
-      if (state !== 'dragging') return;
-      state = 'idle';
-      const away = dy > Math.min(110, el.offsetHeight / 3) || (dy > 30 && dy / (performance.now() - t0) > 0.5);
-      el.style.transition = 'transform 200ms cubic-bezier(0.2, 0.8, 0.2, 1)';
-      el.style.transform = away ? 'translateY(100%)' : 'translateY(0)';
+      if (state !== 'dragging') { if (state !== 'settling') state = 'idle'; return; }
+      if (performance.now() - lastT > 80) speed = 0; // held still before letting go
+      const away = speed > 0.35 || (speed > -0.2 && dy > Math.min(140, height * 0.35));
+      const left = away ? height - dy : dy;
+      const ms = Math.round(away ? Math.min(360, Math.max(180, (1.6 * left) / Math.max(speed, 0.01))) : 300);
+      state = 'settling';
+      ease(`${ms}ms ${away ? 'cubic-bezier(0.3, 0.5, 0.5, 1)' : 'cubic-bezier(0.32, 0.72, 0, 1)'}`);
+      place(away ? height : 0);
       setTimeout(() => {
-        if (away) close.current();
-        setTimeout(() => { el.style.transform = el.style.transition = ''; }, 40);
-      }, 190);
+        if (away) close.current(); // by now it's fully off the screen, so nothing is seen to vanish
+        requestAnimationFrame(() => requestAnimationFrame(() => {
+          state = 'idle';
+          for (const n of [el, shade]) if (n) n.style.transform = n.style.transition = n.style.backgroundColor = '';
+        }));
+      }, ms + 20);
     };
     el.addEventListener('touchstart', start, { passive: true });
     el.addEventListener('touchmove', move, { passive: false });

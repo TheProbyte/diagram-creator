@@ -27,7 +27,7 @@ type Interaction =
   | { kind: 'move'; startW: { x: number; y: number }; orig: Map<string, DiagramItem>; box: AABB; others: AABB[]; memo: SnapMemo; frame: Frame | null; last?: { x: number; y: number }; before?: string[] }
   | { kind: 'marquee'; sx: number; sy: number; ex: number; ey: number; add: boolean; base: string[] }
   | { kind: 'pan'; sx: number; sy: number; ox: number; oy: number }
-  | { kind: 'rotate'; c: { x: number; y: number }; a0: number; orig: Map<string, DiagramItem>; frame: Frame; labelAt: { x: number; y: number } }
+  | { kind: 'rotate'; pid: number; at: { x: number; y: number }; touch: boolean; snap?: boolean; snapUntil?: number; c: { x: number; y: number }; a0: number; orig: Map<string, DiagramItem>; frame: Frame; labelAt: { x: number; y: number } }
   | { kind: 'resize'; dir: Dir; item: DiagramItem; w0: number; h0: number; draftW0?: number; draftH0?: number }
   | { kind: 'lineEnd'; end: 0 | 1; item: ShapeItem }
   | { kind: 'crop'; dir: Dir; crop0: { x: number; y: number; w: number; h: number } }
@@ -78,7 +78,9 @@ export class CanvasEngine {
   private handles: Handle[] = [];
   private guides: Guide[] = [];
   private measures: Measure[] = [];
-  private rotLabel: { text: string; x: number; y: number; t: number } | null = null;
+  private rotLabel: { text: string; x: number; y: number; t: number; hint?: boolean } | null = null;
+  /** Phones: mention the two-finger snap the first few times. */
+  private snapHint = false;
   private hoverId: string | null = null;
   private pointers = new Map<number, { x: number; y: number; type: string }>();
   private pinch: { d: number; cx: number; cy: number; scale: number; ox: number; oy: number } | null = null;
@@ -247,14 +249,18 @@ export class CanvasEngine {
     this.viewChanged();
   }
 
+  /** Keeps the room in view. At "fit" it sits dead center; the further in you zoom, the freer it gets.
+      The freedom grows gradually, so zooming never makes the room jump. */
   private clamp() {
-    const a = this.fitArea;
-    const margin = Math.min(120, this.vw * 0.25);
-    const mw = (a.maxX - a.minX) * this.scale, mh = (a.maxY - a.minY) * this.scale;
-    if (mw <= this.vw) this.ox = (this.vw - mw) / 2 - a.minX * this.scale;
-    else this.ox = Math.min(margin - a.minX * this.scale, Math.max(this.vw - margin - a.maxX * this.scale, this.ox));
-    if (mh <= this.vh) this.oy = (this.vh - mh) / 2 - a.minY * this.scale;
-    else this.oy = Math.min(margin - a.minY * this.scale, Math.max(this.vh - margin - a.maxY * this.scale, this.oy));
+    const a = this.fitArea, zoomed = Math.max(0, this.scale / this.fitScale - 1);
+    const hold = (min: number, max: number, view: number, now: number) => {
+      const size = (max - min) * this.scale;
+      const room = Math.max(0, (size - view) / 2) + Math.min(120, this.vw * 0.25, view * 0.6 * zoomed);
+      const middle = (view - size) / 2 - min * this.scale;
+      return Math.min(middle + room, Math.max(middle - room, now));
+    };
+    this.ox = hold(a.minX, a.maxX, this.vw, this.ox);
+    this.oy = hold(a.minY, a.maxY, this.vh, this.oy);
   }
 
   private viewChanged() {
@@ -358,6 +364,13 @@ export class CanvasEngine {
     this.pointers.set(e.pointerId, { ...p, type: e.pointerType });
     this.canvas.setPointerCapture(e.pointerId);
 
+    if (this.pointers.size === 2 && this.it.kind === 'rotate') {
+      // turning with one finger: a second one anywhere snaps the angle, like Shift
+      this.it.snap = true;
+      this.doRotate(this.it.at, true);
+      try { localStorage.setItem('np-snap-hint', '9'); } catch { /* private window */ }
+      return;
+    }
     if (this.pointers.size === 2) {
       // two fingers: pinch zoom + pan. Cancel whatever single-finger action started.
       this.cancelInteraction();
@@ -428,11 +441,18 @@ export class CanvasEngine {
       if (h.kind === 'rotate' && s.frame) {
         const f = s.frame;
         const w = this.toWorld(p.x, p.y);
+        if (touch) {
+          try {
+            const seen = Number(localStorage.getItem('np-snap-hint') ?? 0);
+            this.snapHint = seen < 3;
+            if (this.snapHint) localStorage.setItem('np-snap-hint', String(seen + 1));
+          } catch { this.snapHint = false; }
+        }
         const orig = new Map(s.selectedItems.map((i) => [i.id, i]));
         const hs = this.toScreen(f.cx, f.cy);
         // label sits just above the selection and stays put while rotating
         const reach = (Math.hypot(f.w, f.h) / 2) * this.scale;
-        this.it = { kind: 'rotate', c: { x: f.cx, y: f.cy }, a0: Math.atan2(w.y - f.cy, w.x - f.cx), orig, frame: { ...f }, labelAt: { x: hs.x, y: Math.max(20, hs.y - reach - 24) } };
+        this.it = { kind: 'rotate', pid: e.pointerId, at: p, touch, c: { x: f.cx, y: f.cy }, a0: Math.atan2(w.y - f.cy, w.x - f.cx), orig, frame: { ...f }, labelAt: { x: hs.x, y: Math.max(20, hs.y - reach - 24) } };
         return;
       }
       if (h.kind === 'resize') {
@@ -499,6 +519,8 @@ export class CanvasEngine {
       return;
     }
 
+    if (it.kind === 'rotate' && e.pointerId !== it.pid) return; // the finger that's only there to snap
+
     if (it.kind === 'none') {
       if (e.pointerType === 'mouse') this.updateHover(p.x, p.y);
       return;
@@ -534,7 +556,7 @@ export class CanvasEngine {
       }
       case 'tape': this.doTape(p, e); break;
       case 'move': this.doMove(p, e); break;
-      case 'rotate': this.doRotate(p, e); break;
+      case 'rotate': this.doRotate(p, e.ctrlKey || e.metaKey || e.shiftKey); break;
       case 'resize': this.doResize(p, e); break;
       case 'lineEnd': this.doLineEnd(p, e); break;
       case 'crop': this.doCrop(p, cur); break;
@@ -563,6 +585,12 @@ export class CanvasEngine {
     const s = this.store;
     if (it.kind === 'pinch') {
       if (this.pointers.size === 0) { this.it = { kind: 'none' }; this.pinch = null; }
+      return;
+    }
+    if (it.kind === 'rotate' && e.pointerId !== it.pid) {
+      // fingers rarely lift together: keep the snapped angle for a moment
+      it.snap = false;
+      it.snapUntil = performance.now() + 300;
       return;
     }
     if (cancelled) { this.cancelInteraction(); return; }
@@ -634,6 +662,7 @@ export class CanvasEngine {
     this.guides = [];
     this.measures = [];
     this.tape = null;
+    this.rotLabel = null;
     this.it = { kind: 'none' };
     this.schedule();
   }
@@ -816,14 +845,15 @@ export class CanvasEngine {
     this.tapeButtons.push({ id: t.id, x: bx, y });
   }
 
-  private doRotate(p: { x: number; y: number }, e: PointerEvent) {
+  private doRotate(p: { x: number; y: number }, snapKey: boolean) {
     const it = this.it as Extract<Interaction, { kind: 'rotate' }>;
+    it.at = p;
     const s = this.store;
     const w = this.toWorld(p.x, p.y);
     let delta = (Math.atan2(w.y - it.c.y, w.x - it.c.x) - it.a0) / DEG;
     const single = it.orig.size === 1 ? [...it.orig.values()][0] : null;
     const base = single ? single.rotation : it.frame.angle;
-    if (e.ctrlKey || e.metaKey || e.shiftKey) delta = Math.round((base + delta) / 15) * 15 - base;
+    if (snapKey || it.snap || performance.now() < (it.snapUntil ?? 0)) delta = Math.round((base + delta) / 15) * 15 - base;
     const t = new Map<string, DiagramItem>();
     for (const [id, o] of it.orig) {
       const r = rotatePt(o.x - it.c.x, o.y - it.c.y, delta);
@@ -832,7 +862,7 @@ export class CanvasEngine {
     s.transient = t;
     s.frame = { ...it.frame, angle: norm(it.frame.angle + delta) };
     const shown = Math.round(norm(base + delta)) % 360;
-    this.rotLabel = { text: `${shown}°`, x: it.labelAt.x, y: it.labelAt.y, t: 0 };
+    this.rotLabel = { text: `${shown}°`, x: it.labelAt.x, y: it.labelAt.y, t: 0, hint: it.touch && !it.snap && this.snapHint };
     this.liveConflicts();
     this.schedule();
   }
@@ -1366,6 +1396,7 @@ export class CanvasEngine {
   private drawRotLabel(ctx: CanvasRenderingContext2D) {
     const l = this.rotLabel;
     if (!l) return;
+    if (!l.t && this.it.kind !== 'rotate') l.t = performance.now(); // never outlives the turn
     let alpha = 1;
     if (l.t) {
       alpha = 1 - (performance.now() - l.t) / 600;
@@ -1383,6 +1414,16 @@ export class CanvasEngine {
     ctx.fill();
     ctx.fillStyle = '#fff';
     ctx.fillText(l.text, x, y + 0.5);
+    if (l.hint) {
+      const hint = 'Hold a second finger to snap';
+      const hw = ctx.measureText(hint).width + 20, hx = Math.min(this.vw - hw / 2 - 8, Math.max(hw / 2 + 8, x));
+      const hy = y > 50 ? y - 32 : y + 32;
+      ctx.fillStyle = 'rgba(20,20,20,0.85)';
+      roundRect(ctx, hx - hw / 2, hy - 13, hw, 26, 13);
+      ctx.fill();
+      ctx.fillStyle = '#fff';
+      ctx.fillText(hint, hx, hy + 0.5);
+    }
     ctx.globalAlpha = 1;
   }
 

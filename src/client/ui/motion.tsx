@@ -1,5 +1,6 @@
 // Small animation helpers, so things slide and ease instead of popping.
 // All of them do nothing when the device asks for reduced motion.
+import { SMALL } from './touch';
 import { useEffect, useLayoutEffect, useRef, type ReactNode, type RefObject } from 'react';
 
 const EASE = 'cubic-bezier(0.2, 0.8, 0.2, 1)';
@@ -68,7 +69,8 @@ export function useFadeOut(ref: RefObject<HTMLElement>) {
       const scrolled = el.querySelector('.modal-body')?.scrollTop;
       document.body.appendChild(ghost);
       if (scrolled) ghost.querySelector('.modal-body')!.scrollTop = scrolled;
-      setTimeout(() => ghost.remove(), 170);
+      // phone dialogs slide all the way down, which takes a little longer
+      setTimeout(() => ghost.remove(), el.matches('.modal-backdrop') && matchMedia(SMALL).matches ? 270 : 170);
     };
   }, [ref]);
 }

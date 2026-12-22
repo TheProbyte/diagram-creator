@@ -485,7 +485,7 @@ function EditorView({ diagram, room, image: initialImage, user, onCreated }: { d
               <button aria-label="Redo" disabled={!s.canRedo} onClick={() => s.redo()}><Icon name="redo" size={22} /></button>
             </div>
           )}
-          {phone && drawer && drawer !== 'panel' && <div className="sheet-cover" onPointerDown={closeDrawer} />}
+          {phone && <div className={`sheet-cover ${drawer && drawer !== 'panel' ? 'on' : ''}`} onPointerDown={closeDrawer} />}
         </main>
       </div>
 
