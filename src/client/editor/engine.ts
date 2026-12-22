@@ -230,6 +230,19 @@ export class CanvasEngine {
 
   // ---- the same moves, but gliding there instead of jumping (for buttons and shortcuts)
   smoothFit() { this.glide(() => this.fit()); }
+  private covered = 0;
+  /** A panel covers this many pixels at the bottom. The room moves into the space that is left, with this part of it in view. */
+  coverBottom(px: number, show?: AABB | null) {
+    if (px === this.covered && !show) return;
+    this.covered = px;
+    this.glide(() => {
+      if (show) {
+        const free = this.vh - px, top = this.toScreen(0, show.minY).y - 44, over = this.toScreen(0, show.maxY).y + 16 - free;
+        if (top < 0) this.oy -= top; else if (over > 0) this.oy -= Math.min(over, top);
+      }
+      this.clamp();
+    });
+  }
   smoothZoom(factor: number) { this.glide(() => this.zoomAt(factor)); }
 
   private gliding: { raf: number; to: { scale: number; ox: number; oy: number } } | null = null;
@@ -272,7 +285,7 @@ export class CanvasEngine {
       return Math.min(middle + room, Math.max(middle - room, now));
     };
     this.ox = hold(a.minX, a.maxX, this.vw, this.ox);
-    this.oy = hold(a.minY, a.maxY, this.vh, this.oy);
+    this.oy = hold(a.minY, a.maxY, this.vh - this.covered, this.oy);
   }
 
   private viewChanged() {
@@ -907,6 +920,12 @@ export class CanvasEngine {
   private drawFill(ctx: CanvasRenderingContext2D) {
     const s = this.store, b = s.fillBox;
     if (!b || s.tool !== 'fill' || s.mode !== 'normal') return;
+    if (s.fillLine) {
+      const p = this.toScreen(s.fillLine.a.x, s.fillLine.a.y), q = this.toScreen(s.fillLine.b.x, s.fillLine.b.y);
+      ctx.strokeStyle = '#e8497a';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath(); ctx.moveTo(p.x, p.y); ctx.lineTo(q.x, q.y); ctx.stroke();
+    }
     const a = this.toScreen(b.minX, b.minY), z = this.toScreen(b.maxX, b.maxY);
     ctx.fillStyle = 'rgba(47,124,246,0.07)';
     ctx.fillRect(a.x, a.y, z.x - a.x, z.y - a.y);

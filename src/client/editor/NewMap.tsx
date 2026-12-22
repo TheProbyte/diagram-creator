@@ -6,7 +6,7 @@ import { isBuiltIn } from '../../shared/builtins';
 import { roomLabel } from '../../shared/locations';
 import { moveDoc } from '../../shared/mapVersion';
 import { api, ApiError } from '../api';
-import { navigate } from '../router';
+import { goBack } from '../router';
 import { Modal, toast } from '../ui/dialogs';
 import { Icon } from '../ui/Icon';
 import { compareMaps, type MapChange } from './mapChange';
@@ -49,7 +49,7 @@ export function NewMap({ diagram, room, image, user, setup, onDone }: {
     return () => { alive = false; };
   }, [diagram, room, image]);
 
-  const leave = () => navigate('/');
+  const leave = () => goBack('/');
   const update = async () => {
     if (!ready || busy) return;
     setBusy(true);

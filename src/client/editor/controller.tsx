@@ -4,7 +4,6 @@ import { compareMaps } from './mapChange';
 import { mapRef, type MapMove } from '../../shared/mapVersion';
 import type { Rect, ResourceDef, ShapeItem } from '../../shared/types';
 import { itemPieces, polyAABB } from '../../shared/geometry';
-import type { RowLayout } from '../../shared/rows';
 import { api } from '../api';
 import { alertDialog, confirmDialog, promptDialog, toast } from '../ui/dialogs';
 import type { CanvasEngine } from './engine';
@@ -14,7 +13,6 @@ import { uid, type EditorStore } from './store';
 export interface ControllerHooks {
   editEvent: () => void;
   editText: (id: string) => void;
-  makeRows: (resourceId?: string) => void;
   /** Draw a box on the floor and fill it. */
   fillArea: (resourceId?: string) => void;
   /** Something was just added from the panel. `again` adds another one. */
@@ -44,20 +42,9 @@ export class EditorController {
     this.store.addShape('line', undefined, kind);
     this.hooks.added('Arrow');
   }
-  makeRows(resourceId?: string) { this.hooks.makeRows(resourceId); }
   fillArea(resourceId?: string) { this.hooks.fillArea(resourceId); }
 
   /** Returns false (after explaining why) if the rows couldn't be placed. */
-  placeRows(resourceId: string, layout: RowLayout): boolean {
-    const s = this.store;
-    const v = s.viewport;
-    // zoomed in too far to see the whole block: show the whole room first
-    if (layout.w * s.ppf > v.maxX - v.minX || layout.h * s.ppf > v.maxY - v.minY) this.engine?.fit();
-    if (!s.addRows(resourceId, layout)) return false;
-    toast('Added as one group. Drag it into place, or Ungroup to move single pieces.', 'success', 5000);
-    return true;
-  }
-
   private async reloadRoom(move?: MapMove) {
     const room = await api.room(this.store.room.locationId);
     const old = this.store.map, oldUrl = old.imageUrl;

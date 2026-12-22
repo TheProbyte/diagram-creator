@@ -7,11 +7,10 @@ import { blankName, isBlankName } from '../../shared/locations';
 import { emptyEvent } from '../../shared/types';
 import type { DiagramDoc, DiagramItem, EventInfo, MapConfig, ResourceDef, RoomData, ShapeItem, Tape, TextItem } from '../../shared/types';
 import {
-  aabbOverlap, checkInventory, countUsage, findConflicts, itemLocalSize, itemPolys, polyAABB, polysOverlap, rectPoly, rotatePt, unionAABB,
+  aabbOverlap, checkInventory, countUsage, findConflicts, isChair, itemLocalSize, itemPolys, polyAABB, polysOverlap, rectPoly, rotatePt, unionAABB,
   type AABB, type ResourceLookup,
 } from '../../shared/geometry';
-import { fillArea, type FillOptions } from '../../shared/fill';
-import type { RowLayout } from '../../shared/rows';
+import { fillArea, type Aisles, type FillOptions, type FillResult, type Neighbor, type Sections } from '../../shared/fill';
 import { ARM_SPAN, hasTable, tableNear, tablePieces, tightSpots, WHEELCHAIR, type TightSpot } from '../../shared/spacing';
 import { measureText } from './render';
 
@@ -33,6 +32,13 @@ export interface MapDraft {
 
 /** The most pieces that can be added in one go, with Rows or Fill area. */
 export const MAX_AT_ONCE = 1200;
+export interface FillChoices {
+  sections: Sections; angle: number; slanted: boolean; offset: boolean;
+  aisles: Aisles; aislesSide: Aisles; aislesAll: Aisles; aisleWidth: number; middleGap: number;
+  rowGap: number; chairGap: number; gap: number; // feet; `gap` is for things that are neither chairs nor tables
+  turn: number; // quarter turns
+}
+export type FillPlan = Omit<FillResult, 'spots'> & { items: DiagramItem[]; skipped: number; line: EditorStore['fillLine'] };
 export const NEW_TEXT = 'Double-click to edit';
 export const uid = () => (crypto.randomUUID ? crypto.randomUUID() : Math.random().toString(36).slice(2) + Date.now().toString(36));
 
@@ -75,6 +81,11 @@ export class EditorStore {
   fillPreview: DiagramItem[] = [];
   fillText = '';
   fillDragging = false;
+  /** Where the front rows meet the seating next to them. */
+  fillLine: { a: { x: number; y: number }; b: { x: number; y: number } } | null = null;
+  /** Kept for the next box, so sections added one at a time match. */
+  fillChoices: FillChoices = { sections: 'middle', angle: 30, slanted: false, offset: false, aisles: 0, aislesSide: 0, aislesAll: 2, aisleWidth: 4, middleGap: 4, rowGap: 1.5, chairGap: 0.25, gap: 2, turn: 0 };
+  fillLast = '';
 
   /** Point out tables that are too close together. */
   checkSpace = remembered('np-check-space') === '1';
@@ -462,32 +473,20 @@ export class EditorStore {
     this.select([item.id]);
   }
 
-  /** Place a whole block of rows as one group. Returns false if there aren't enough of the item. */
-  addRows(resourceId: string, layout: RowLayout): boolean {
-    const msg = checkInventory(layout.spots.map(() => resourceId), this.items, this.lookup);
-    if (msg) { this.onMessage(msg); return false; }
-    const ppf = this.ppf, w = layout.w * ppf, h = layout.h * ppf;
-    const c = this.findRoomFor(w, h);
-    const groupId = layout.spots.length > 1 ? uid() : undefined;
-    const fresh: DiagramItem[] = layout.spots.map((s) => ({ id: uid(), type: 'resource', resourceId, x: c.x + s.x * ppf, y: c.y + s.y * ppf, rotation: norm(s.rotation), groupId }));
-    this.commit([...this.items, ...fresh]);
-    this.selection = fresh.map((i) => i.id);
-    this.frame = this.computeFrame();
-    this.emit();
-    return true;
-  }
-
   // ---------------------------------------------------------------- filling an area
-  private clearFill() { this.fillBox = null; this.fillPreview = []; }
+  private clearFill() { this.fillBox = null; this.fillPreview = []; this.fillLine = null; }
 
   /** What fits in the box: skips anything already there, areas that are off limits, and spots outside the room. */
-  planFill(resourceId: string, o: Pick<FillOptions, 'aisles' | 'aisleWidth' | 'turn'> & { gap: { x: number; y: number } }): { items: DiagramItem[]; skipped: number } {
-    const b = this.fillBox, def = this.lookup(resourceId), ppf = this.ppf;
-    if (!b || !def) return { items: [], skipped: 0 };
-    const spots = fillArea({ ...o, w: (b.maxX - b.minX) / ppf, h: (b.maxY - b.minY) / ppf, itemW: def.width, itemH: def.height, gapX: o.gap.x, gapY: o.gap.y });
-    const cx = (b.minX + b.maxX) / 2, cy = (b.minY + b.maxY) / 2;
+  planFill(resourceId: string, o: Pick<FillOptions, 'sections' | 'aisles' | 'aisleWidth' | 'angle' | 'slanted' | 'offset' | 'middleGap' | 'turn'> & { gap: { x: number; y: number } }): FillPlan {
+    const b = this.fillBox!, def = this.lookup(resourceId)!, ppf = this.ppf;
+    const w = (b.maxX - b.minX) / ppf, h = (b.maxY - b.minY) / ppf, cx = (b.minX + b.maxX) / 2, cy = (b.minY + b.maxY) / 2;
+    const near = o.sections === 'left' || o.sections === 'right' || o.sections === 'both' ? this.seatingBeside(o.sections, o.turn, o.aisleWidth) : null;
+    const { spots, ...rest } = fillArea({ ...o, near, w, h, itemW: def.width, itemH: def.height, gapX: o.gap.x, gapY: o.gap.y });
     const all: DiagramItem[] = spots.map((s) => ({ id: uid(), type: 'resource', resourceId, x: cx + s.x * ppf, y: cy + s.y * ppf, rotation: norm(s.rotation) }));
-    if (all.length > MAX_AT_ONCE) return { items: all, skipped: 0 };
+    if (all.length > MAX_AT_ONCE) return { ...rest, items: all, skipped: 0, line: null };
+    const [lw, lh] = o.turn % 180 ? [h, w] : [w, h];
+    const at = (x: number) => { const p = rotatePt(x - lw / 2, near!.front - lh / 2, o.turn); return { x: cx + p.x * ppf, y: cy + p.y * ppf }; };
+    const line = near && rest.level ? { a: at(Math.min(0, near.x0)), b: at(Math.max(lw, near.x1)) } : null;
 
     // things in the way. A shape drawn around the whole box is a background, not an obstacle.
     const inWay = this.items.filter((i) => {
@@ -503,7 +502,30 @@ export class EditorStore {
       if (inWay.some((o) => aabbOverlap(o.box, box) && o.polys.some((p) => polys.some((q) => polysOverlap(p, q))))) return false;
       return !tables.length || !tablePieces([i], this.lookup, ppf).some((t) => tableNear(t, tables, this.tableSpace, ppf));
     });
-    return { items, skipped: all.length - items.length };
+    return { ...rest, items, skipped: all.length - items.length, line };
+  }
+
+  /** Straight rows that angled sections belong next to: the box reaches up to them, over their edge, or around them. */
+  private seatingBeside(side: 'left' | 'right' | 'both', turn: number, aisle: number): Neighbor | null {
+    const b = this.fillBox!, ppf = this.ppf, cx = (b.minX + b.maxX) / 2, cy = (b.minY + b.maxY) / 2;
+    const [w, h] = turn % 180 ? [(b.maxY - b.minY) / ppf, (b.maxX - b.minX) / ppf] : [(b.maxX - b.minX) / ppf, (b.maxY - b.minY) / ppf];
+    const reach = aisle + 3;
+    const seats: { x0: number; x1: number; front: number }[] = [];
+    for (const i of this.items) {
+      if (i.type !== 'resource' || Math.abs(norm(i.rotation - turn + 180) - 180) > 1) continue;
+      const def = this.lookup(i.resourceId);
+      if (!def || !isChair(def)) continue;
+      const p = rotatePt((i.x - cx) / ppf, (i.y - cy) / ppf, -turn), x = p.x + w / 2, y = p.y + h / 2;
+      if (y > 0 && y < h && x > -reach && x < w + reach) seats.push({ x0: x - def.width / 2, x1: x + def.width / 2, front: y - def.height / 2 });
+    }
+    if (seats.length < 4) return null; // a few loose chairs are not a section
+    const x0 = Math.min(...seats.map((s) => s.x0)), x1 = Math.max(...seats.map((s) => s.x1));
+    if (side === 'left' && x0 < w * 0.4) return null;
+    if (side === 'right' && x1 > w * 0.6) return null;
+    if (side === 'both' && (x0 < w * 0.1 || x1 > w * 0.9)) return null;
+    // the front of the rows closest to the aisle
+    const edge = seats.filter((s) => (side === 'left' ? s.x0 < x0 + 6 : side === 'right' ? s.x1 > x1 - 6 : true));
+    return { x0, x1, front: Math.min(...edge.map((s) => s.front)) };
   }
 
   /** Put the planned furniture in the room, as one group. */
@@ -532,26 +554,6 @@ export class EditorStore {
     const spots = tightSpots(items, this.lookup, this.ppf, this.tableSpace);
     this.tight = { items, ppf: this.ppf, space: this.tableSpace, rev: this.rev, spots };
     return spots;
-  }
-
-  /** Center for a w×h block: as near the middle of the view as possible while touching the least. */
-  private findRoomFor(w: number, h: number) {
-    const v = this.viewport, mid = this.viewCenter();
-    const taken = [...this.items.map((i) => this.aabb(i)), ...this.map.zones.map((z) => polyAABB([rectPoly(z.x, z.y, z.w, z.h, z.rotation)]))];
-    const spanX = Math.max(0, v.maxX - v.minX - w) / 2, spanY = Math.max(0, v.maxY - v.minY - h) / 2;
-    const spots: { x: number; y: number; d: number }[] = [];
-    for (let i = -6; i <= 6; i++) for (let j = -6; j <= 6; j++) {
-      const x = mid.x + (spanX * i) / 6, y = mid.y + (spanY * j) / 6;
-      spots.push({ x, y, d: Math.hypot(x - mid.x, y - mid.y) });
-    }
-    spots.sort((a, b) => a.d - b.d);
-    let best = spots[0], least = Infinity;
-    for (const s of spots) {
-      const box = { minX: s.x - w / 2, minY: s.y - h / 2, maxX: s.x + w / 2, maxY: s.y + h / 2 };
-      const n = taken.filter((t) => aabbOverlap(t, box)).length;
-      if (n < least) { best = s; least = n; if (!n) break; }
-    }
-    return best;
   }
 
   addText(at?: { x: number; y: number }) {

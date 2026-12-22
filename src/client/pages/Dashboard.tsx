@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { DiagramSummary, User } from '../../shared/types';
 import { isBlankName, LOCATION_TREE, ROOMS_BY_ID, roomLabel } from '../../shared/locations';
 import { api } from '../api';
-import { navigate } from '../router';
+import { navigate, useScrollBack } from '../router';
 import { Icon } from '../ui/Icon';
 import { menuUnder, promptDialog, showMenu, toast, type MenuEntry } from '../ui/dialogs';
 import { AppHeader } from '../ui/AppHeader';
@@ -57,6 +57,7 @@ export function Dashboard({ user, onSignOut }: { user: User; onSignOut: () => vo
     }).sort((a, b) => (sort === 'name' ? a.name.localeCompare(b.name) : sort === 'created' ? b.createdAt - a.createdAt : b.updatedAt - a.updatedAt));
   }, [list, q, sort, inCampus]);
 
+  useScrollBack(!!list);
   const picking = usePicking(shown.map((d) => d.id));
 
   // rooms this person uses, latest first

@@ -28,7 +28,7 @@ export function useKeys(keys: Record<string, () => void>) {
 }
 
 const LIST: [string, [string, string][]][] = [
-  ['Tools', [['V', 'Select and move'], ['H', 'Move the map (or hold Space)'], ['M', 'Measuring tape'], ['W', 'Make rows'], ['A', 'Fill an area'], ['G', 'Check walking space']]],
+  ['Tools', [['V', 'Select and move'], ['H', 'Move the map (or hold Space)'], ['M', 'Measuring tape'], ['A', 'Fill an area with furniture'], ['G', 'Check walking space']]],
   ['Add', [['T', 'Text'], ['R', 'Rectangle'], ['C', 'Circle'], ['L', 'Line'], ['E', 'Arrow'], ['Shift+E', 'Curved arrow'], ['/', 'Find furniture']]],
   ['View', [['Z', 'Zoom in'], ['Shift+Z', 'Zoom out'], ['F', 'Fit the whole room'], ['S', 'Snapping on or off']]],
   ['Select several', [['Drag a box', 'Everything it touches'], ['Shift+click', 'Add or take away one'], [`${MOD}A`, 'Select all']]],

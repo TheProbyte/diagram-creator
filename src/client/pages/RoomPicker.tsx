@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { User } from '../../shared/types';
 import { LOCATION_TREE, ROOMS, findNode, type LocationNode } from '../../shared/locations';
 import { api } from '../api';
-import { navigate } from '../router';
+import { navigate, useScrollBack } from '../router';
 import { AppHeader } from '../ui/AppHeader';
 import { Icon } from '../ui/Icon';
 import { showMenu, toast } from '../ui/dialogs';
@@ -13,7 +13,15 @@ type Avail = Record<string, { available: boolean; thumbUrl: string | null }>;
 
 export function RoomPicker({ user, onSignOut, at }: { user: User; onSignOut: () => void; at: string | null }) {
   const [avail, setAvail] = useState<Avail | null>(null);
-  const [q, setQ] = useState('');
+  const typed = () => new URLSearchParams(location.search).get('q') ?? '';
+  const [q, setQ] = useState(typed);
+  const find = (text: string) => {
+    setQ(text);
+    const params = new URLSearchParams({ ...(at ? { at } : {}), ...(text.trim() ? { q: text } : {}) }).toString();
+    history.replaceState(history.state, '', `/new${params ? `?${params}` : ''}`); // so Back from a room finds the same results
+  };
+  useEffect(() => { setQ(typed()); }, [at]);
+  useScrollBack(!!avail);
   useEffect(() => { api.locations().then((r) => setAvail(r.locations)).catch((e) => toast(e.message, 'error')); }, []);
 
   const node = at ? findNode(at) : null;
@@ -93,7 +101,7 @@ export function RoomPicker({ user, onSignOut, at }: { user: User; onSignOut: () 
           </div>
           <div className="search-box wide">
             <Icon name="search" size={18} />
-            <input ref={search} className="input" type="search" placeholder="Search rooms, like G3 or Lobby" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search rooms" />
+            <input ref={search} className="input" type="search" placeholder="Search rooms, like G3 or Lobby" value={q} onChange={(e) => find(e.target.value)} aria-label="Search rooms" />
           </div>
         </div>
 

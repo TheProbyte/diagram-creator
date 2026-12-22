@@ -15,7 +15,7 @@ Live (preview): https://northpointe-room-setups.latentdiffusionofficial.workers.
 | **Cloudflare R2** | Floor plan images (`static-maps/…` from the `maps/` folder, and `maps/<room>/…` uploaded by managers) |
 | **React + TypeScript + Vite** (`src/client/`) | Dashboard, room picker, editor |
 | **Canvas editor** (`src/client/editor/`) | Plain HTML canvas, no canvas library. `engine.ts` = drawing + mouse/touch, `store.ts` = data + undo/redo, `snapping.ts`, `render.ts` (shared by editor, export and thumbnails), `sheet.ts` (PNG setup sheet) |
-| **Shared** (`src/shared/`) | Types, room catalog (`locations.ts`), starter furniture (`defaultResources.ts`), geometry/collisions/inventory (`geometry.ts`), rows and area filling (`rows.ts`, `fill.ts`), table spacing (`spacing.ts`) |
+| **Shared** (`src/shared/`) | Types, room catalog (`locations.ts`), starter furniture (`defaultResources.ts`), geometry/collisions/inventory (`geometry.ts`), area filling (`fill.ts`), table spacing (`spacing.ts`) |
 
 Units: positions are stored in **original map pixels**; furniture sizes in **feet**.
 Each room has a `pxPerFoot` scale that managers calibrate. Zoom, screen size and
@@ -144,18 +144,26 @@ but stay on the floor (the inner walls are measured in `FLOORS`, in map pixels);
 lobby tables don't move, and things may stand on them. Their chairs are a switch,
 on the table or in the side panel. If a room's map is redrawn, check its numbers there.
 
-## Rows, arrows
+## Arrows
 
-**Rows** (W) places up to 1,200 pieces at once (`MAX_AT_ONCE` in `editor/store.ts`) with
-0 to 5 walking aisles; from two aisles on, the outer sections can be angled and the
-middle ones face the stage. An arrow is a line shape with points (`tipStart`, `tipEnd`)
-and an optional bend (`bendX`, `bendY`: where its middle is pulled to).
+An arrow is a line shape with points (`tipStart`, `tipEnd`) and an optional bend
+(`bendX`, `bendY`: where its middle is pulled to).
 
 ## Filling an area and walking space
 
-**Fill area** (A): drag a box on the floor and it fills with as many chairs or
-tables as fit, live, going around furniture and off-limits areas. **Spacing** (G)
-marks tables that are too close, with the distance; it never prints on the setup sheet.
+**Fill area** (A) is the one tool for rows of anything. Choose what goes in, then drag a
+box on the floor: it fills live, going around furniture and off-limits areas, up to 1,200
+pieces at once (`MAX_AT_ONCE` in `editor/store.ts`). The choices (`FillPanel.tsx`) are in
+the side panel on computers and along the bottom on phones, and are kept for the next box.
+
+- **Seating sections:** straight, one angled side, both sides, or all three. One at a
+  time works too: a side dragged up to straight seating leaves an aisle and lines up its
+  front corner with that seating's front row (`seatingBeside` in `editor/store.ts`).
+- **Angle, aisles**, and whether the edge along the aisle runs straight or slants.
+- **Offset every other row**, half a place over, so nobody is right behind someone.
+
+The layout math is in `src/shared/fill.ts`. **Spacing** (G) marks tables that are too
+close, with the distance; it never prints on the setup sheet.
 
 Distances are in `src/shared/spacing.ts`: `ARM_SPAN` (5′7″, table edge to table edge)
 and `WHEELCHAIR` (6′6″: a 3 ft path between two seated people). Tables within
@@ -207,6 +215,12 @@ in `src/worker/index.ts`), where it can be restored. After that it is removed.
 Everything visual (colors for light/dark mode, spacing, corner rounding,
 shadows, font, toolbar/sidebar sizes) is in **`src/client/theme.css`**.
 
+## Back and Home
+
+Every page remembers the one it was opened from (`src/client/router.ts`), so **Back** in a
+room returns to that list, at the same place: the G rooms, the outdoor spaces, search
+results or My Diagrams. **Home** always goes to My Diagrams.
+
 ## Phones
 
 Below 820px wide the editor switches to its phone layout (`PHONE` in
@@ -223,7 +237,7 @@ Right-clicking shows a menu that fits what was clicked. Text boxes keep the brow
 
 | Keys | Action |
 | --- | --- |
-| V / H / M / W | Select, move the map, measure, make rows |
+| V / H / M / A | Select, move the map, measure, fill an area |
 | T / R / C / L | Add text, rectangle, circle, line |
 | E, Shift E | Add an arrow, a curved arrow |
 | Z, Shift Z, F (or Ctrl/⌘ 0) | Zoom in, zoom out, fit the room |

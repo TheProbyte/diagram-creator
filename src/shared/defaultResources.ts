@@ -3,7 +3,8 @@
 // and colors.
 //
 // The sheets do not say how many of each item a room has, so quantities start
-// as `null` (no limit). Managers set real counts with "Edit resource".
+// as `null` (no limit), except where the church gave a count (heaters).
+// Managers set real counts with "Edit resource".
 //
 // Rooms are filled from this file once per FURNITURE_VERSION. Raising the
 // version replaces every room's furniture (a snapshot of an edited room is
@@ -13,7 +14,7 @@ import type { CompositePart, ResourceDef } from './types';
 
 export const FURNITURE_VERSION = 2;
 
-type Simple = Omit<ResourceDef, 'id' | 'locationId' | 'sort' | 'quantity'>;
+type Simple = Omit<ResourceDef, 'id' | 'locationId' | 'sort' | 'quantity'> & { quantity?: number };
 
 const base = {
   shape: 'rect' as ResourceDef['shape'],
@@ -72,6 +73,7 @@ const canopies = {
   'canopy-10x10': item('10x10 Canopy', 10, 10, CANOPY, canopy),
   'canopy-10x20': item('10x20 Canopy', 20, 10, CANOPY, canopy),
 };
+const heater = { heater: item('Heater', 2, 2, '#4a5159', { ...round, quantity: 4 }) }; // the church owns four
 const cornhole = { cornhole: item('Cornhole', 2, 3, '#b5a796', { marker: 'hole', showName: false }) };
 
 // ---------------------------------------------------------------- arrangements
@@ -123,8 +125,9 @@ const STANDARD: Furniture = { ...tanChair, ...tables, ...roundSets(tanChair.chai
 const WITH_KIDS_CHAIR: Furniture = { ...tanChair, ...kidsChair, ...tables, ...roundSets(tanChair.chair) };
 const BUILDING_LOBBY: Furniture = { ...tanChair, ...kidsChair, ...tables };
 const PEACE_CENTER: Furniture = { ...STANDARD, ...canopies };
+const OUTDOOR_ONLY: Furniture = { ...bistro, ...podium, ...patioCouch('#d6cdc9'), ...coffeeCarts, ...metalSet, ...benches };
 const LOBBY_PATIO_LAWN: Furniture = {
-  ...outdoorChair, ...tables, ...bistro, ...podium, ...patioCouch('#d6cdc9'), ...coffeeCarts, ...metalSet, ...benches, ...canopies,
+  ...outdoorChair, ...tables, ...OUTDOOR_ONLY, ...canopies, ...heater,
 };
 
 const ROOM_FURNITURE: Record<string, Furniture> = {
@@ -152,7 +155,7 @@ const ROOM_FURNITURE: Record<string, Furniture> = {
     'grey-patio-chair': item('Grey Patio Chair', 3, 2.5, PATIO_GREY),
     'grey-patio-couch': item('Grey Patio Couch', 5, 2.5, PATIO_GREY),
   },
-  'milburn-g-whole': { ...adultChair, ...kidsChair, ...tables, ...roundSets(adultChair.chair), ...kidsTable, ...kidsSix, ...canopies },
+  'milburn-g-whole': { ...adultChair, ...kidsChair, ...tables, ...roundSets(adultChair.chair), ...kidsTable, ...kidsSix, ...canopies, ...OUTDOOR_ONLY, ...cornhole, ...heater }, // also used for events that spill outside
   'milburn-g-outlet': WITH_KIDS_CHAIR,
   'milburn-g-cinema': WITH_KIDS_CHAIR,
   'milburn-g-kingdom-kids': WITH_KIDS_CHAIR,
@@ -164,11 +167,11 @@ const ROOM_FURNITURE: Record<string, Furniture> = {
   'milburn-peace-3ab': STANDARD, // the sheet labels a chair but the drawing of it is missing
   'milburn-peace-5': STANDARD,
   'milburn-peace-all': PEACE_CENTER,
-  'milburn-peace-parking': PEACE_CENTER,
-  'milburn-out-sm-lawn': { ...STANDARD, ...canopies, ...cornhole },
-  'milburn-out-wc-lawn': { ...tanChair, ...tables, ...roundSets(tanChair.chair), ...bistro, ...podium, ...patioCouch('#d13d3d'), ...metalSet, ...canopies },
+  'milburn-peace-parking': { ...PEACE_CENTER, ...heater },
+  'milburn-out-sm-lawn': { ...STANDARD, ...canopies, ...cornhole, ...heater },
+  'milburn-out-wc-lawn': { ...tanChair, ...tables, ...roundSets(tanChair.chair), ...bistro, ...podium, ...patioCouch('#d13d3d'), ...metalSet, ...canopies, ...heater },
   'milburn-out-lobby-lawn': LOBBY_PATIO_LAWN,
-  'milburn-out-origin-lawn': { ...outdoorChair, ...tables, ...canopies },
+  'milburn-out-origin-lawn': { ...outdoorChair, ...tables, ...canopies, ...heater },
   // The campus map has no furniture list of its own; use the fullest outdoor one.
   'milburn-out-campus': LOBBY_PATIO_LAWN,
 };
@@ -180,7 +183,7 @@ export function defaultResourcesFor(locationId: string): ResourceDef[] {
   const list = ROOM_FURNITURE[locationId] ?? STANDARD;
   const rid = (key: string) => `${locationId}:${key}`;
   return Object.entries(list).map(([key, f], sort): ResourceDef => {
-    if (!('parts' in f) || !f.parts) return { ...(f as Simple), id: rid(key), locationId, quantity: null, sort };
+    if (!('parts' in f) || !f.parts) return { quantity: null, ...(f as Simple), id: rid(key), locationId, sort };
     // bounding size of the arrangement, for previews
     let maxX = 0, maxY = 0;
     const parts = (f as Arrangement).parts.map(({ key: k, ...p }) => {

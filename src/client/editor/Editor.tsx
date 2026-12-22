@@ -5,7 +5,7 @@ import { hasChairs, isBuiltIn, isFixed, tableId } from '../../shared/builtins';
 import { isOnOldMap } from '../../shared/mapVersion';
 import { blankName, roomLabel } from '../../shared/locations';
 import { api, ApiError } from '../api';
-import { navigate, setNavigationGuard } from '../router';
+import { goBack as leaveTo, navigate, roomList, setNavigationGuard } from '../router';
 import { Icon, type IconName } from '../ui/Icon';
 import { clearToasts, menuUnder, Modal, promptDialog, showMenu, toast, type MenuEntry } from '../ui/dialogs';
 import { isCovered, isTyping, MOD } from '../ui/keys';
@@ -22,7 +22,6 @@ import { NewMap } from './NewMap';
 import { Sidebar } from './Sidebar';
 import { FloatingToolbar, arrangeMenu } from './FloatingToolbar';
 import { FillPanel, SpaceBar } from './FillPanel';
-import { RowsDialog } from './RowsDialog';
 import { EditorStore, NEW_TEXT } from './store';
 import { FONT, measureText } from './render';
 
@@ -100,7 +99,6 @@ function EditorView({ diagram, room, image: initialImage, user, check, onCreated
   const closeDrawer = useCallback(() => setDrawer(null), []);
   useSwipeDown(sheetRef, closeDrawer, PHONE);
   const [conflictOpen, setConflictOpen] = useState(false);
-  const [rowsOpen, setRowsOpen] = useState<{ id?: string } | null>(null);
   const [fillWith, setFillWith] = useState<string | undefined>();
   const [engineReady, setEngineReady] = useState<CanvasEngine | null>(null);
 
@@ -113,7 +111,6 @@ function EditorView({ diagram, room, image: initialImage, user, check, onCreated
       engineRef.current?.pulse();
       toast(`${name} added`, 'success', 4500, again && { label: 'Add another', onClick: again }, 'added');
     },
-    makeRows: (id) => { setDrawer(null); setRowsOpen({ id }); },
     fillArea: (id) => { setDrawer(null); clearToasts(); setFillWith(id); store.setTool('fill'); },
     setImage: (img) => { setImage(img); engineRef.current?.setImage(img); },
   }), [store]);
@@ -223,7 +220,7 @@ function EditorView({ diagram, room, image: initialImage, user, check, onCreated
     };
   }, [store, schedule, doSave]);
 
-  const goBack = useCallback(async () => {
+  const leave = useCallback(async (go: () => void) => {
     if (store.mode === 'resourceEdit') ctl.exitResourceEdit();
     if (store.mode === 'mapEdit') ctl.exitMapEdit();
     if (store.saveState !== 'saved') {
@@ -235,8 +232,11 @@ function EditorView({ diagram, room, image: initialImage, user, check, onCreated
     }
     await uploadThumb();
     setNavigationGuard(null);
-    navigate('/');
+    go();
   }, [store, ctl, doSave, uploadThumb]);
+  /** Back to the list this room was picked from: the G rooms, the outdoor spaces, My Diagrams… */
+  const goBack = () => leave(() => leaveTo(roomList(store.room.locationId, !store.diagramId)));
+  const goHome = () => leave(() => navigate('/'));
 
   /** Sharing and ready-made setups use the saved diagram, so save it (and its picture) first. */
   const savedId = useCallback(async (): Promise<string | null> => {
@@ -300,7 +300,7 @@ function EditorView({ diagram, room, image: initialImage, user, check, onCreated
       if (!mod && !e.altKey) {
         const tools: Record<string, () => void> = {
           v: () => s.setTool('select'), h: () => s.setTool('pan'), m: () => s.setTool(s.tool === 'measure' ? 'select' : 'measure'),
-          w: () => ctl.makeRows(), a: () => ctl.fillArea(), g: () => s.setCheckSpace(!s.checkSpace),
+          a: () => ctl.fillArea(), g: () => s.setCheckSpace(!s.checkSpace),
           t: () => ctl.editText(s.addText()), r: () => s.addShape('rect'), c: () => s.addShape('ellipse'), l: () => s.addShape('line'), e: () => ctl.addArrow(e.shiftKey ? 'curved' : 'arrow'),
           z: () => eng.smoothZoom(e.shiftKey ? 0.7 : 1.4), f: () => eng.smoothFit(),
           s: () => { s.toggleSnap(); toast(s.snapEnabled ? 'Snapping is on' : 'Snapping is off', 'info', 1500); },
@@ -382,7 +382,7 @@ function EditorView({ diagram, room, image: initialImage, user, check, onCreated
       ]),
       { label: 'Turn a quarter turn', icon: 'rotate' as const, shortcut: 'Q', onSelect: () => s.turnSelection() },
       ...(one?.type === 'text' ? [{ label: 'Edit words', icon: 'edit' as const, onSelect: () => ctl.editText(one.id) }] : []),
-      ...(oneDef && !roomOnly ? [{ label: 'Make rows of these…', icon: 'rows' as const, onSelect: () => ctl.makeRows(oneDef.id) }, { label: 'Fill an area with these…', icon: 'fill' as const, onSelect: () => ctl.fillArea(oneDef.id) }] : []),
+      ...(oneDef && !roomOnly ? [{ label: 'Fill an area with these…', icon: 'fill' as const, onSelect: () => ctl.fillArea(oneDef.id) }] : []),
       ...(s.selectionUnits.length > 1 ? [{ label: 'Line up or space evenly…', icon: 'alignCenterX' as const, onSelect: () => showMenu(x, y, arrangeMenu(s)) }] : []),
       ...(s.selectionIsGroup || picked.length > 1 ? [{ label: s.selectionIsGroup ? 'Ungroup' : 'Group together', icon: s.selectionIsGroup ? 'ungroup' as const : 'group' as const, shortcut: `${MOD}G`, onSelect: () => s.toggleGroup() }] : []),
     ]),
@@ -426,7 +426,6 @@ function EditorView({ diagram, room, image: initialImage, user, check, onCreated
     { label: 'Paste here', icon: 'copy', shortcut: `${MOD}V`, disabled: !s.canPaste, onSelect: () => s.paste(undefined, 'paste', at) },
     { label: 'Add text here', icon: 'text', onSelect: () => ctl.editText(s.addText(at)) },
     { label: 'Add a rectangle here', icon: 'square', onSelect: () => s.addShape('rect', at) },
-    { label: 'Make rows…', icon: 'rows', shortcut: 'W', onSelect: () => ctl.makeRows() },
     { label: 'Fill an area…', icon: 'fill', shortcut: 'A', onSelect: () => ctl.fillArea() },
     { label: 'Measure a distance', icon: 'measure', shortcut: 'M', onSelect: () => s.setTool('measure') },
     'divider',
@@ -442,6 +441,7 @@ function EditorView({ diagram, room, image: initialImage, user, check, onCreated
 
   /** The three dots on small screens, and right-click on the bars around the room. */
   const moreItems = (): MenuEntry[] => phone && normal ? [
+    { label: 'Home', icon: 'home', onSelect: goHome },
     { label: 'Event name', icon: 'edit', onSelect: rename },
     { label: 'Save now', icon: 'save', onSelect: () => doSave(true).then((ok) => ok && toast('Saved', 'success', 1500)) },
     { label: 'Download or print', icon: 'download', onSelect: () => setExportOpen(true) },
@@ -473,12 +473,15 @@ function EditorView({ diagram, room, image: initialImage, user, check, onCreated
     { label: 'Send a report…', icon: 'flag', onSelect: () => openReport({ locationId: room.locationId }) },
   ];
 
+  const fillPanel = <FillPanel key={fillWith ?? ''} store={s} engine={engineReady} startWith={fillWith} phone={phone}
+    onPlaced={(n, id) => toast(`Added ${n} as one group`, 'success', 7000, { label: 'Fill another area', onClick: () => ctl.fillArea(id) })} />;
+
   return (
     <div className={`editor ${drawer ? 'drawer-open' : ''} mode-${s.mode}`}
       onContextMenu={(e) => { if (menuTaken(e.nativeEvent)) return; e.preventDefault(); showMenu(e.clientX, e.clientY, moreItems()); }}>
       {phone ? (
         <header className="toolbar phone-bar">
-          <button className="tb-btn" onClick={goBack} aria-label="Back to My Diagrams"><Icon name="back" size={24} /></button>
+          <button className="tb-btn" onClick={goBack} aria-label="Back"><Icon name="back" size={24} /></button>
           {normal ? (
             <button className="tb-title" onClick={rename} aria-label={s.event.eventName ? `${s.name}. Tap to rename` : 'Name your event'}>
               <b><span>{s.event.eventName || 'Name your event'}</span><Icon name="edit" size={14} /></b>
@@ -491,7 +494,8 @@ function EditorView({ diagram, room, image: initialImage, user, check, onCreated
       ) : (
       <header className="toolbar">
         <div className="tb-group">
-          <button className="tb-btn" onClick={goBack} title="Back to My Diagrams" aria-label="Back to My Diagrams"><Icon name="back" /><span className="tb-label hide-lg">My Diagrams</span></button>
+          <button className="tb-btn" onClick={goBack} title="Back to where you were" aria-label="Back"><Icon name="back" /><span className="tb-label hide-lg">Back</span></button>
+          <button className="tb-btn" onClick={goHome} title="Home (My Diagrams)" aria-label="Home"><Icon name="home" /><span className="tb-label hide-lg">Home</span></button>
           <input className="name-input" value={s.event.eventName} onChange={(e) => s.setName(e.target.value)} placeholder="Name your event" aria-label="Event name" title={`${roomLabel(room.locationId)}. This name is how you find it in My Diagrams`} />
         </div>
         <div className="tb-group tb-center">
@@ -534,7 +538,7 @@ function EditorView({ diagram, room, image: initialImage, user, check, onCreated
               <button className="icon-btn" onClick={closeDrawer} aria-label="Close panel"><Icon name="close" /></button>
             </div>
           )}
-          <Sidebar store={s} ctl={ctl} isManager={isManager} only={phone ? (drawer === 'item' ? 'item' : 'add') : undefined} />
+          <Sidebar store={s} ctl={ctl} isManager={isManager} fill={!phone && normal && s.tool === 'fill' && fillPanel} only={phone ? (drawer === 'item' ? 'item' : 'add') : undefined} />
         </aside>
         <main className="workspace" onDragOver={(e) => { if (e.dataTransfer.types.includes('text/x-np-resource')) e.preventDefault(); }} onDrop={onDrop}>
           <div className="canvas-host" ref={hostRef} />
@@ -547,8 +551,8 @@ function EditorView({ diagram, room, image: initialImage, user, check, onCreated
           )}
           {editingText && <TextEditOverlay store={s} engine={eng} id={editingText} onDone={() => setEditingText(null)} />}
           {normal && s.tool === 'measure' && <div className="mode-banner">{s.tapes.length ? <>Furniture snaps to your lines · <button className="link" onClick={() => s.setTapes([])}>Clear all</button></> : 'Drag between two points to measure'} · <button className="link" onClick={() => s.setTool('select')}>Done</button></div>}
-          {normal && s.tool === 'fill' && !s.fillBox && <FillHint store={s} />}
-          {normal && s.tool === 'fill' && <FillPanel store={s} engine={engineReady} startWith={fillWith} onPlaced={(n) => toast(`Added ${n} as one group. Drag it to move them all, or Ungroup to move one.`, 'success', 5000)} />}
+          {normal && s.tool === 'fill' && !phone && !s.fillBox && <FillHint store={s} />}
+          {phone && normal && s.tool === 'fill' && fillPanel}
           {normal && s.checkSpace && (s.tool === 'select' || s.tool === 'pan') && <SpaceBar store={s} />}
           {normal && s.several && <div className="mode-banner">{sel ? `${s.selectionUnits.length} selected` : `${phone ? 'Tap' : 'Click'} things, or drag a box around them`} · <button className="link" onClick={() => s.setSeveral(false)}>Done</button></div>}
           {phone && picking && <div className="mode-banner">Tap two points on the map · <button className="link" onClick={() => ctl.toggleMeasure()}>Cancel</button></div>}
@@ -570,7 +574,7 @@ function EditorView({ diagram, room, image: initialImage, user, check, onCreated
         <nav className="dock" aria-label="Tools">
           {normal ? <>
             <DockBtn main icon="plus" text="Add" onClick={() => setDrawer('add')} />
-            <DockBtn icon="rows" text="Rows" onClick={() => ctl.makeRows()} />
+            <DockBtn icon="fill" text="Fill area" active={s.tool === 'fill'} onClick={() => (s.tool === 'fill' ? s.setTool('select') : ctl.fillArea())} />
             <DockBtn icon="measure" text="Measure" active={s.tool === 'measure'} onClick={() => s.setTool(s.tool === 'measure' ? 'select' : 'measure')} />
             <DockBtn icon="calendar" text="Event" onClick={() => setEventOpen(true)} />
             <DockBtn icon="fit" text="Whole room" onClick={() => eng?.smoothFit()} />
@@ -585,7 +589,6 @@ function EditorView({ diagram, room, image: initialImage, user, check, onCreated
       </footer>
       )}
 
-      {rowsOpen && <RowsDialog store={s} startWith={rowsOpen.id} onClose={() => setRowsOpen(null)} onPlace={(id, layout) => { if (ctl.placeRows(id, layout)) setRowsOpen(null); }} />}
       {eventOpen && <EventDialog store={s} onClose={() => setEventOpen(false)} />}
       {exportOpen && <ExportFlow store={s} image={image} onClose={() => setExportOpen(false)} />}
       {conflictOpen && (

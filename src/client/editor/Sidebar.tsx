@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import type { ResourceDef, ShapeItem, TextItem } from '../../shared/types';
 import { chairsPerTable, hasChairs, isBuiltIn, isFixed, tableId } from '../../shared/builtins';
 import { resourceCost } from '../../shared/geometry';
@@ -14,7 +14,8 @@ import type { EditorController } from './controller';
 import { eventWhen, formatTime, setupWhen } from './sheet';
 
 /** On phones the panel is a sheet that shows one thing at a time (`only`). */
-export function Sidebar({ store, ctl, isManager, only }: { store: EditorStore; ctl: EditorController; isManager: boolean; only?: 'add' | 'item' }) {
+export function Sidebar({ store, ctl, isManager, only, fill }: { store: EditorStore; ctl: EditorController; isManager: boolean; only?: 'add' | 'item'; fill?: ReactNode }) {
+  if (fill) return <>{fill}</>;
   if (store.mode === 'mapEdit') return <MapEditPanel store={store} ctl={ctl} />;
   if (store.mode === 'resourceEdit') return <ResourceEditPanel store={store} ctl={ctl} />;
   const sel = store.selectedItems;
@@ -69,11 +70,8 @@ function AddSection({ store, ctl }: { store: EditorStore; ctl: EditorController 
         ])}>
           <Icon name="arrow" size={18} /> Arrow
         </button>
-        <button className="btn add-btn" title="Add rows of chairs or tables, evenly spaced (W)" onClick={() => ctl.makeRows()}>
-          <Icon name="rows" size={18} /> Rows
-        </button>
-        <button className={`btn add-btn ${store.tool === 'fill' ? 'active' : ''}`} aria-pressed={store.tool === 'fill'} title="Draw a box on the floor and fill it with chairs or tables (A)" onClick={() => ctl.fillArea()}>
-          <Icon name="fill" size={18} /> Fill area
+        <button className="btn add-btn wide" title="Drag a box on the floor and fill it with rows of chairs or tables, straight or angled (A)" onClick={() => ctl.fillArea()}>
+          <Icon name="fill" size={18} /> Fill area with furniture
         </button>
       </div>
     </section>
@@ -338,7 +336,6 @@ function ResourceGrid({ store, ctl, isManager }: { store: EditorStore; ctl: Edit
                 e.preventDefault();
                 showMenu(e.clientX, e.clientY, [
                   { label: 'Add to the room', icon: 'plus', disabled: avail <= 0, onSelect: () => ctl.addResource(r.id) },
-                  { label: 'Make rows of these…', icon: 'rows', disabled: avail <= 0, onSelect: () => ctl.makeRows(r.id) },
                   { label: 'Fill an area with these…', icon: 'fill', disabled: avail <= 0, onSelect: () => ctl.fillArea(r.id) },
                   { label: 'Select all of these', icon: 'pointer', disabled: !mine(r.id).length, onSelect: () => store.select(mine(r.id)) },
                   'divider',
