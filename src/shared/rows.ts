@@ -77,7 +77,9 @@ export function rowLayout(o: RowOptions): RowLayout {
     // slide the section out so its closest corner is exactly one aisle away
     const b = bounds(spots, o);
     const dx = dir === 1 ? edge - b.minX : -edge - b.maxX;
-    for (const s of spots) out.push({ ...s, x: s.x + dx });
+    // and forward or back so its front corner on the aisle is level with the front of the middle section
+    const dy = -o.itemH / 2 - rotatePt((-dir * o.itemW) / 2, -o.itemH / 2, deg).y;
+    for (const s of spots) out.push({ ...s, x: s.x + dx, y: s.y + dy });
   };
   side(left, -1);
   side(right, 1);

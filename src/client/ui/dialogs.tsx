@@ -4,13 +4,14 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 're
 import { createRoot } from 'react-dom/client';
 import { Icon } from './Icon';
 import { useFadeOut } from './motion';
-import { SMALL, useSwipeDown } from './touch';
+import { slideInOncePainted, SMALL, useSwipeDown } from './touch';
 
 export function Modal({ title, children, onClose, footer, width = 460, className = '' }: { title?: ReactNode; children: ReactNode; onClose: () => void; footer?: ReactNode; width?: number; className?: string }) {
   const ref = useRef<HTMLDivElement>(null);
   const sheet = useRef<HTMLDivElement>(null);
   useFadeOut(ref);
   useSwipeDown(sheet, onClose, SMALL);
+  useLayoutEffect(() => slideInOncePainted(sheet.current!), []);
   useEffect(clearToasts, []); // on phones they'd sit on top of the buttons
   useEffect(() => {
     const k = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.stopPropagation(); onClose(); } };
@@ -18,7 +19,8 @@ export function Modal({ title, children, onClose, footer, width = 460, className
     return () => window.removeEventListener('keydown', k, true);
   }, [onClose]);
   return (
-    <div ref={ref} className="modal-backdrop" onPointerDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+    <div ref={ref} className="modal-backdrop" onPointerDown={(e) => { if (!sheet.current?.contains(e.target as Node)) onClose(); }}>
+      <div className="modal-shade" />
       <div ref={sheet} className={`modal ${className}`} style={{ maxWidth: width }} role="dialog" aria-modal="true">
         {title && (
           <div className="modal-head">

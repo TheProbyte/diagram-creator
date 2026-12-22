@@ -14,6 +14,18 @@ export function useMedia(query: string) {
   );
 }
 
+/** Phones: hold a new sheet just off the screen until it has been drawn once. Otherwise the slide starts
+    while the phone is still busy drawing it, and the first part of the movement is skipped. */
+export function slideInOncePainted(el: HTMLElement) {
+  if (!matchMedia(SMALL).matches) return;
+  el.style.animationPlayState = 'paused';
+  let raf = requestAnimationFrame(() => { raf = requestAnimationFrame(() => { el.style.animationPlayState = ''; }); });
+  return () => cancelAnimationFrame(raf);
+}
+
+/** How far past its own height a sheet goes to be gone, shadow included (same number as in app.css). */
+const PAST = 48;
+
 /** Drag a bottom sheet down to close it: from its top edge anywhere, or from its contents once they're
     scrolled to the top. The dark background fades with your finger, and letting go carries on at your speed. */
 export function useSwipeDown(ref: RefObject<HTMLElement>, onClose: () => void, query: string) {
@@ -22,16 +34,16 @@ export function useSwipeDown(ref: RefObject<HTMLElement>, onClose: () => void, q
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
-    let y0 = 0, x0 = 0, dy = 0, speed = 0, lastY = 0, lastT = 0, height = 1, dark = 0;
+    let y0 = 0, x0 = 0, dy = 0, speed = 0, lastY = 0, lastT = 0, height = 1;
     let state: 'idle' | 'ready' | 'dragging' | 'settling' = 'idle';
     let shade: HTMLElement | null = null;
     const place = (y: number) => {
       el.style.transform = `translateY(${y}px)`;
-      if (shade) shade.style.backgroundColor = `rgba(10, 10, 10, ${dark * (1 - y / height)})`;
+      if (shade) shade.style.opacity = String(1 - y / height);
     };
     const ease = (how: string) => {
       el.style.transition = how && `transform ${how}`;
-      if (shade) shade.style.transition = how && `background-color ${how}`;
+      if (shade) shade.style.transition = how && `opacity ${how}`;
     };
     const start = (e: TouchEvent) => {
       const t = e.target as HTMLElement;
@@ -54,12 +66,10 @@ export function useSwipeDown(ref: RefObject<HTMLElement>, onClose: () => void, q
         if (down <= dx) { state = 'idle'; return; } // scrolling, or a sideways swipe
         state = 'dragging';
         y0 = y; lastY = y; lastT = now; speed = 0; // start from here, so it doesn't jump
-        height = el.offsetHeight;
-        const backdrop = el.closest<HTMLElement>('.modal-backdrop');
-        shade = backdrop ?? el.parentElement!.querySelector<HTMLElement>('.sheet-cover.on');
-        dark = backdrop ? 0.42 : 0.28;
+        height = el.offsetHeight + PAST;
+        shade = el.parentElement!.querySelector<HTMLElement>('.modal-shade, .sheet-cover.on');
         el.style.animation = 'none';
-        if (backdrop) backdrop.style.animation = 'none';
+        if (shade) shade.style.animation = 'none';
         ease('none');
       }
       if (e.cancelable) e.preventDefault();
@@ -80,7 +90,7 @@ export function useSwipeDown(ref: RefObject<HTMLElement>, onClose: () => void, q
         if (away) close.current(); // by now it's fully off the screen, so nothing is seen to vanish
         requestAnimationFrame(() => requestAnimationFrame(() => {
           state = 'idle';
-          for (const n of [el, shade]) if (n) n.style.transform = n.style.transition = n.style.backgroundColor = '';
+          for (const n of [el, shade]) if (n) n.style.transform = n.style.transition = n.style.opacity = '';
         }));
       }, ms + 20);
     };

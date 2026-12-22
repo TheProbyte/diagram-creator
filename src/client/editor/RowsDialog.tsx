@@ -1,5 +1,5 @@
 // "Make rows": rows of chairs, tables or ready-made sets, placed as one block.
-import { useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { ResourceDef } from '../../shared/types';
 import { isChair } from '../../shared/geometry';
 import { pieceCount, rowLayout, rowSize, splitRow, type Aisles, type RowLayout, type RowSplit } from '../../shared/rows';
@@ -165,8 +165,13 @@ export function RowsDialog({ store, startWith, onPlace, onClose }: { store: Edit
 function RowsPicture({ def, store, layout }: { def: ResourceDef; store: EditorStore; layout: RowLayout }) {
   const ref = useRef<SVGSVGElement>(null);
   const [box, setBox] = useState({ w: 380, h: 400 });
+  const [live, setLive] = useState(false);
+  const first = useRef(new Set(layout.spots.map((s) => s.key))); // these are simply there; later ones fade in
+  useEffect(() => { const t = setTimeout(() => setLive(true), 520); return () => clearTimeout(t); }, []);
   useLayoutEffect(() => {
-    const ro = new ResizeObserver(([e]) => { if (e.contentRect.width) setBox({ w: e.contentRect.width, h: e.contentRect.height }); });
+    // measured before the first paint, so opening draws the picture once instead of twice
+    if (ref.current!.clientWidth) setBox({ w: ref.current!.clientWidth, h: ref.current!.clientHeight });
+    const ro = new ResizeObserver(([e]) => { if (e.contentRect.width) setBox((b) => (Math.abs(b.w - e.contentRect.width) < 1 && Math.abs(b.h - e.contentRect.height) < 1 ? b : { w: e.contentRect.width, h: e.contentRect.height })); });
     ro.observe(ref.current!);
     return () => ro.disconnect();
   }, []);
@@ -175,9 +180,9 @@ function RowsPicture({ def, store, layout }: { def: ResourceDef; store: EditorSt
   const img = def.parts?.length || def.shape === 'half' ? resourcePreview(def, store.lookup) : null;
   const w = def.width * scale, h = def.height * scale, sq = Math.max(w, h) / 0.86;
   return (
-    <svg ref={ref} viewBox={`${-box.w / 2} ${-box.h / 2} ${box.w} ${box.h}`} aria-hidden="true">
+    <svg ref={ref} viewBox={`${-box.w / 2} ${-box.h / 2} ${box.w} ${box.h}`} aria-hidden="true" className={live ? 'live' : ''}>
       {layout.spots.map((s) => (
-        <g key={s.key} style={{ transform: `translate(${s.x * scale}px, ${s.y * scale}px) rotate(${s.rotation}deg)` }}>
+        <g key={s.key} className={first.current.has(s.key) ? '' : 'new'} style={{ transform: `translate(${s.x * scale}px, ${s.y * scale}px) rotate(${s.rotation}deg)` }}>
           {img ? <image href={img} x={-sq / 2} y={-sq / 2} width={sq} height={sq} />
             : def.shape === 'circle' ? <ellipse rx={w / 2} ry={h / 2} fill={def.color} />
             : <rect x={-w / 2} y={-h / 2} width={w} height={h} fill={def.color} />}

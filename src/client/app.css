@@ -251,7 +251,9 @@ img { display: block; }
 .rows-preview { position: relative; flex: 1; min-height: 300px; padding: 34px var(--space-3) var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--paper); overflow: hidden; }
 .rows-preview svg { position: absolute; inset: 40px 16px 16px; width: calc(100% - 32px); height: calc(100% - 56px); overflow: visible; }
 .rows-preview rect, .rows-preview ellipse { stroke: rgba(0, 0, 0, 0.28); stroke-width: 0.6; }
-.rows-preview g { transition: transform 320ms var(--ease); animation: fade 260ms var(--ease); }
+/* only once the window has finished opening, or dozens of chairs animate during the slide */
+.rows-preview .live g { transition: transform 320ms var(--ease); }
+.rows-preview .live g.new { animation: fade 260ms var(--ease); }
 .rows-front { position: absolute; top: 0; left: 50%; transform: translateX(-50%); padding: 3px 22px 4px; border-radius: 0 0 8px 8px; background: #23221f; color: #fff; font-size: var(--text-xs); font-weight: 700; }
 .rows-total { margin: var(--space-2) 0 0; text-align: center; font-weight: 600; font-size: var(--text-sm); }
 .rows-shapes { display: grid; grid-template-columns: repeat(3, 1fr); gap: var(--space-2); }
@@ -321,8 +323,9 @@ kbd { padding: 2px 8px; border: 1px solid var(--border-strong); border-bottom-wi
 .login-card .btn-back { margin-top: var(--space-2); width: 100%; }
 
 /* ---------------------------------------------------------------- dialogs + menus */
-.modal-backdrop { position: fixed; inset: 0; z-index: 100; background: rgba(10, 10, 10, 0.42); display: grid; place-items: center; padding: var(--space-4); animation: fade var(--medium) var(--ease); }
-.modal { width: 100%; max-height: calc(100dvh - 32px); display: flex; flex-direction: column; background: var(--surface); border-radius: var(--radius-lg); box-shadow: var(--shadow-lg); animation: pop var(--medium) var(--ease); }
+.modal-backdrop { position: fixed; inset: 0; z-index: 100; display: grid; place-items: center; padding: var(--space-4); }
+.modal-shade { position: absolute; inset: 0; background: rgba(10, 10, 10, 0.42); animation: fade var(--medium) var(--ease); }
+.modal { position: relative; width: 100%; max-height: calc(100dvh - 32px); display: flex; flex-direction: column; background: var(--surface); border-radius: var(--radius-lg); box-shadow: var(--shadow-lg); animation: pop var(--medium) var(--ease); }
 .modal-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); padding: var(--space-4) var(--space-4) var(--space-2) var(--space-5); }
 .modal-head h2 { font-size: var(--text-lg); }
 .modal-body { padding: var(--space-2) var(--space-5) var(--space-4); overflow-y: auto; }
@@ -549,13 +552,14 @@ kbd { padding: 2px 8px; border: 1px solid var(--border-strong); border-bottom-wi
     position: absolute; z-index: 20; --lift: max(0px, calc(var(--kb, 0px) - 66px)); /* stay above the keyboard */
     left: 0; right: 0; bottom: var(--lift); width: auto; max-height: min(78%, 620px, calc(100% - var(--lift)));
     border-right: 0; border-radius: 20px 20px 0 0; box-shadow: var(--shadow-lg);
-    transform: translateY(100%); visibility: hidden; will-change: transform; transition: transform 380ms cubic-bezier(0.32, 0.72, 0, 1), visibility 380ms;
+    /* stays drawn while shut (it's inert), so it opens without a hitch */
+    transform: translateY(calc(100% + 48px)); will-change: transform; transition: transform 380ms cubic-bezier(0.32, 0.72, 0, 1);
   }
-  .drawer-open .sidebar { transform: none; visibility: visible; }
+  .drawer-open .sidebar { transform: none; }
   .sidebar-inner { padding-top: 0; }
   .add-title { display: none; }
-  .sheet-cover { display: block; position: absolute; inset: 0; z-index: 15; background-color: rgba(10, 10, 10, 0); pointer-events: none; transition: background-color 360ms ease-out; }
-  .sheet-cover.on { background-color: rgba(10, 10, 10, 0.28); pointer-events: auto; }
+  .sheet-cover { display: block; position: absolute; inset: 0; z-index: 15; background: rgba(10, 10, 10, 0.28); opacity: 0; pointer-events: none; transition: opacity 360ms ease-out; }
+  .sheet-cover.on { opacity: 1; pointer-events: auto; }
   .sheet-head { position: sticky; top: 0; z-index: 3; display: flex; align-items: center; justify-content: space-between; padding: 16px 10px 6px var(--space-4); background: var(--surface); touch-action: none; }
   .sheet-head i { position: absolute; top: 7px; left: 50%; width: 44px; height: 5px; margin-left: -22px; border-radius: 3px; background: var(--border-strong); }
   .sheet-head b { font-size: var(--text-lg); font-weight: 650; }
@@ -565,7 +569,7 @@ kbd { padding: 2px 8px; border: 1px solid var(--border-strong); border-bottom-wi
   .res-name { font-size: 14px; }
 
   .dock {
-    position: relative; z-index: 12; flex-shrink: 0; display: flex; gap: 2px; padding: 6px 6px calc(6px + env(safe-area-inset-bottom));
+    position: relative; z-index: 25; /* above the sheets, which slide away behind it */ flex-shrink: 0; display: flex; gap: 2px; padding: 6px 6px calc(6px + env(safe-area-inset-bottom));
     background: var(--surface); border-top: 1px solid var(--border);
   }
   .dock > button:not(.btn) { flex: 1 1 0; min-width: 0; height: 54px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; padding: 0; border: 0; background: none; color: var(--text); font: inherit; font-size: 12px; font-weight: 600; white-space: nowrap; }
@@ -614,7 +618,8 @@ kbd { padding: 2px 8px; border: 1px solid var(--border-strong); border-bottom-wi
 @media (max-width: 640px) {
   .modal-backdrop { place-items: end center; padding: 28px 0 var(--kb, 0px); }
   .modal { max-width: none !important; max-height: 100%; min-height: 0; border-radius: 20px 20px 0 0; will-change: transform; animation: sheet-up 380ms cubic-bezier(0.32, 0.72, 0, 1); padding-bottom: env(safe-area-inset-bottom); }
-  .modal-backdrop.leaving { animation-duration: 260ms; }
+  .modal-backdrop.leaving { animation: none; }
+  .modal-backdrop.leaving .modal-shade { animation: leave 260ms ease-in forwards; }
   .modal-backdrop.leaving .modal { animation: sheet-down 260ms cubic-bezier(0.4, 0, 0.8, 0.7) forwards; }
   .modal-head { position: relative; padding: 18px 10px 4px var(--space-4); touch-action: none; }
   .modal-head::before { content: ''; position: absolute; top: 7px; left: 50%; width: 44px; height: 5px; margin-left: -22px; border-radius: 3px; background: var(--border-strong); }
@@ -636,8 +641,8 @@ kbd { padding: 2px 8px; border: 1px solid var(--border-strong); border-bottom-wi
   .grid:has(> .room-card) { grid-template-columns: 1fr; }
 }
 @media (max-width: 370px) { .dock > button:not(.btn) { font-size: 11px; } .dock i { width: 46px; } }
-@keyframes sheet-up { from { transform: translateY(100%); } }
-@keyframes sheet-down { to { transform: translateY(100%); } }
+@keyframes sheet-up { from { transform: translateY(calc(100% + 48px)); } }
+@keyframes sheet-down { to { transform: translateY(calc(100% + 48px)); } }
 
 /* Fingers: no keyboard hints, bigger targets, and text boxes big enough that iPhones don't zoom in */
 @media (hover: none) {

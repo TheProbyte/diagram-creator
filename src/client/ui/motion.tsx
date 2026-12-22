@@ -62,6 +62,7 @@ export function useFadeOut(ref: RefObject<HTMLElement>) {
     const el = ref.current!, born = performance.now();
     return () => {
       if (performance.now() - born < 60 || reducedMotion()) return;
+      if (el.querySelector<HTMLElement>(':scope > .modal')?.style.transform) return; // swiped away: already off the screen
       const ghost = el.cloneNode(true) as HTMLElement;
       ghost.setAttribute('inert', '');
       ghost.setAttribute('aria-hidden', 'true');
