@@ -4,7 +4,7 @@ import { LOCATION_TREE, ROOMS_BY_ID, roomLabel } from '../../shared/locations';
 import { api } from '../api';
 import { navigate } from '../router';
 import { Icon } from '../ui/Icon';
-import { Menu, confirmDialog, promptDialog, toast } from '../ui/dialogs';
+import { Menu, promptDialog, toast } from '../ui/dialogs';
 import { AppHeader } from '../ui/AppHeader';
 
 type Sort = 'modified' | 'created' | 'name';
@@ -44,9 +44,13 @@ export function Dashboard({ user, onSignOut }: { user: User; onSignOut: () => vo
     try { await api.duplicateDiagram(d.id); toast('Diagram duplicated.', 'success'); load(); } catch (e: any) { toast(e.message, 'error'); }
   };
   const remove = async (d: DiagramSummary) => {
-    const ok = await confirmDialog({ title: 'Delete this diagram?', message: <>“{d.name}” will be permanently deleted. This can't be undone.</>, confirm: 'Delete', danger: true });
-    if (!ok) return;
-    try { await api.deleteDiagram(d.id); setList((l) => l?.filter((x) => x.id !== d.id) ?? null); toast('Diagram deleted.'); } catch (e: any) { toast(e.message, 'error'); }
+    try {
+      await api.deleteDiagram(d.id);
+      setList((l) => l?.filter((x) => x.id !== d.id) ?? null);
+      toast(`“${d.name}” moved to Recently Deleted.`, 'info', 7000, {
+        label: 'Undo', onClick: () => api.restoreDiagram(d.id).then(load).catch((e) => toast(e.message, 'error')),
+      });
+    } catch (e: any) { toast(e.message, 'error'); }
   };
 
   return (
@@ -58,7 +62,10 @@ export function Dashboard({ user, onSignOut }: { user: User; onSignOut: () => vo
             <h1>My Diagrams</h1>
             <p className="muted">Open a saved setup, or start a new one.</p>
           </div>
-          <button className="btn btn-primary btn-lg" onClick={() => navigate('/new')}><Icon name="plus" /> Create New Diagram</button>
+          <div className="page-actions">
+            <button className="btn btn-ghost" onClick={() => navigate('/deleted')}><Icon name="trash" size={18} /> Recently Deleted</button>
+            <button className="btn btn-primary btn-lg" onClick={() => navigate('/new')}><Icon name="plus" /> Create New Diagram</button>
+          </div>
         </div>
 
         {list && list.length > 0 && (

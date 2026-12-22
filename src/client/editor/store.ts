@@ -3,9 +3,10 @@
 // to `rev`, which only changes on committed edits — never per mouse move.
 import type { DiagramDoc, DiagramItem, EventInfo, MapConfig, ResourceDef, RoomData, ShapeItem, TextItem } from '../../shared/types';
 import {
-  aabbOverlap, checkInventory, countUsage, findConflicts, itemLocalSize, itemPolys, polyAABB, rotatePt, unionAABB,
+  aabbOverlap, checkInventory, countUsage, findConflicts, itemLocalSize, itemPolys, polyAABB, rectPoly, rotatePt, unionAABB,
   type AABB, type ResourceLookup,
 } from '../../shared/geometry';
+import type { RowLayout } from '../../shared/rows';
 import { measureText } from './render';
 
 export type Tool = 'select' | 'pan';
@@ -48,6 +49,8 @@ export class EditorStore {
 
   /** Live preview positions during a drag/rotate/resize. Never saved directly. */
   transient: Map<string, DiagramItem> | null = null;
+  /** Copies being dragged out with Alt. They join `items` when dropped. */
+  ghosts: DiagramItem[] = [];
 
   // manager resource editing
   resourceDraft: ResourceDef | null = null;
@@ -123,7 +126,8 @@ export class EditorStore {
   get liveItems(): DiagramItem[] {
     const t = this.transient;
     if (!t) return this.items;
-    return this.items.map((it) => t.get(it.id) ?? it);
+    const all = this.ghosts.length ? [...this.items, ...this.ghosts] : this.items;
+    return all.map((it) => t.get(it.id) ?? it);
   }
 
   itemById(id: string) { return this.items.find((i) => i.id === id); }
@@ -156,6 +160,7 @@ export class EditorStore {
     this.future = [];
     this.items = next;
     this.transient = null;
+    this.ghosts = [];
     this.afterChange();
   }
 
@@ -177,6 +182,7 @@ export class EditorStore {
     this.future.push(this.items);
     this.items = prev;
     this.transient = null;
+    this.ghosts = [];
     this.afterChange();
   }
   redo() {
@@ -185,6 +191,7 @@ export class EditorStore {
     this.past.push(this.items);
     this.items = next;
     this.transient = null;
+    this.ghosts = [];
     this.afterChange();
   }
 
@@ -239,6 +246,73 @@ export class EditorStore {
     return !!g && items.every((i) => i.groupId === g);
   }
 
+  // ---------------------------------------------------------------- locking
+  get selectionLocked(): boolean { return this.selectedItems.some((i) => i.locked); }
+
+  toggleLock() {
+    if (!this.selection.length) return;
+    const lock = !this.selectionLocked;
+    const s = new Set(this.selection);
+    this.commit(this.items.map((i) => (s.has(i.id) ? { ...i, locked: lock || undefined } : i)));
+  }
+
+  /** True (and tells the user why) when the selection can't be changed. */
+  private blocked(): boolean {
+    if (!this.selectionLocked) return false;
+    this.onMessage(this.selection.length > 1 ? 'These items are locked. Unlock them first.' : 'This item is locked. Unlock it first.');
+    return true;
+  }
+
+  // ---------------------------------------------------------------- lining up
+  /** What moves as one when lining up: each group, and each loose item. */
+  get selectionUnits(): DiagramItem[][] {
+    const units = new Map<string, DiagramItem[]>();
+    for (const i of this.selectedItems) {
+      const k = i.groupId ?? i.id;
+      const u = units.get(k);
+      if (u) u.push(i); else units.set(k, [i]);
+    }
+    return [...units.values()];
+  }
+
+  private moveUnits(moves: { items: DiagramItem[]; dx: number; dy: number }[]) {
+    const by = new Map<string, { dx: number; dy: number }>();
+    for (const m of moves) if (Math.abs(m.dx) > 0.001 || Math.abs(m.dy) > 0.001) for (const i of m.items) by.set(i.id, m);
+    if (!by.size) return;
+    this.commit(this.items.map((i) => { const m = by.get(i.id); return m ? { ...i, x: i.x + m.dx, y: i.y + m.dy } : i; }));
+  }
+
+  /** Line up edges or centers. axis 'x' lines up left/center/right; 'y' lines up top/middle/bottom. */
+  align(axis: 'x' | 'y', at: 'start' | 'center' | 'end') {
+    if (this.blocked()) return;
+    const units = this.selectionUnits.map((items) => ({ items, b: unionAABB(items.map((i) => this.aabb(i))) }));
+    if (units.length < 2) return;
+    const all = unionAABB(units.map((u) => u.b));
+    const pos = (b: AABB) => {
+      const [lo, hi] = axis === 'x' ? [b.minX, b.maxX] : [b.minY, b.maxY];
+      return at === 'start' ? lo : at === 'end' ? hi : (lo + hi) / 2;
+    };
+    this.moveUnits(units.map((u) => { const d = pos(all) - pos(u.b); return { items: u.items, dx: axis === 'x' ? d : 0, dy: axis === 'y' ? d : 0 }; }));
+  }
+
+  /** Make the gaps between items equal. The two outermost items stay where they are. */
+  distribute(axis: 'x' | 'y') {
+    if (this.blocked()) return;
+    const lo = axis === 'x' ? 'minX' : 'minY', hi = axis === 'x' ? 'maxX' : 'maxY';
+    const units = this.selectionUnits.map((items) => ({ items, b: unionAABB(items.map((i) => this.aabb(i))) }));
+    if (units.length < 3) return;
+    units.sort((a, b) => a.b[lo] + a.b[hi] - (b.b[lo] + b.b[hi]));
+    const first = units[0].b, last = units[units.length - 1].b;
+    const inner = units.slice(1, -1);
+    const gap = (last[lo] - first[hi] - inner.reduce((n, u) => n + u.b[hi] - u.b[lo], 0)) / (units.length - 1);
+    let at = first[hi] + gap;
+    this.moveUnits(inner.map((u) => {
+      const d = at - u.b[lo];
+      at += u.b[hi] - u.b[lo] + gap;
+      return { items: u.items, dx: axis === 'x' ? d : 0, dy: axis === 'y' ? d : 0 };
+    }));
+  }
+
   // ---------------------------------------------------------------- placement
   viewCenter() {
     const v = this.viewport;
@@ -275,6 +349,41 @@ export class EditorStore {
     this.select([item.id]);
   }
 
+  /** Place a whole block of rows as one group. Returns false if there aren't enough of the item. */
+  addRows(resourceId: string, layout: RowLayout): boolean {
+    const msg = checkInventory(layout.spots.map(() => resourceId), this.items, this.lookup);
+    if (msg) { this.onMessage(msg); return false; }
+    const ppf = this.ppf, w = layout.w * ppf, h = layout.h * ppf;
+    const c = this.findRoomFor(w, h);
+    const groupId = layout.spots.length > 1 ? uid() : undefined;
+    const fresh: DiagramItem[] = layout.spots.map((s) => ({ id: uid(), type: 'resource', resourceId, x: c.x + s.x * ppf, y: c.y + s.y * ppf, rotation: 0, groupId }));
+    this.commit([...this.items, ...fresh]);
+    this.selection = fresh.map((i) => i.id);
+    this.frame = this.computeFrame();
+    this.emit();
+    return true;
+  }
+
+  /** Center for a w×h block: as near the middle of the view as possible while touching the least. */
+  private findRoomFor(w: number, h: number) {
+    const v = this.viewport, mid = this.viewCenter();
+    const taken = [...this.items.map((i) => this.aabb(i)), ...this.map.zones.map((z) => polyAABB([rectPoly(z.x, z.y, z.w, z.h, z.rotation)]))];
+    const spanX = Math.max(0, v.maxX - v.minX - w) / 2, spanY = Math.max(0, v.maxY - v.minY - h) / 2;
+    const spots: { x: number; y: number; d: number }[] = [];
+    for (let i = -6; i <= 6; i++) for (let j = -6; j <= 6; j++) {
+      const x = mid.x + (spanX * i) / 6, y = mid.y + (spanY * j) / 6;
+      spots.push({ x, y, d: Math.hypot(x - mid.x, y - mid.y) });
+    }
+    spots.sort((a, b) => a.d - b.d);
+    let best = spots[0], least = Infinity;
+    for (const s of spots) {
+      const box = { minX: s.x - w / 2, minY: s.y - h / 2, maxX: s.x + w / 2, maxY: s.y + h / 2 };
+      const n = taken.filter((t) => aabbOverlap(t, box)).length;
+      if (n < least) { best = s; least = n; if (!n) break; }
+    }
+    return best;
+  }
+
   addText() {
     const c = this.viewCenter();
     const v = this.viewport;
@@ -304,7 +413,7 @@ export class EditorStore {
     const s = new Set(opts.ids ?? this.selection);
     let changed = false;
     const next = this.items.map((it) => {
-      if (!s.has(it.id)) return it;
+      if (!s.has(it.id) || it.locked) return it;
       const n = patch(it);
       if (n && n !== it) { changed = true; return n; }
       return it;
@@ -328,7 +437,7 @@ export class EditorStore {
 
   // ---------------------------------------------------------------- edit ops
   deleteSelection() {
-    if (!this.selection.length) return;
+    if (!this.selection.length || this.blocked()) return;
     const s = new Set(this.selection);
     this.selection = [];
     this.commit(this.items.filter((i) => !s.has(i.id)));
@@ -341,21 +450,35 @@ export class EditorStore {
     return true;
   }
 
-  /** Paste clipboard (or duplicate selection) as brand-new, independent items. */
-  paste(source = this.clipboard, offsetMode: 'paste' | 'duplicate' = 'paste') {
-    if (!source?.length) return;
-    const msg = checkInventory(source.filter((i) => i.type === 'resource').map((i) => (i as any).resourceId), this.items, this.lookup);
-    if (msg) { this.onMessage(msg); return; }
-    // new ids, new group ids (never joins the original group)
+  /** Independent copies: new ids, new group ids (never joins the original group), never locked. */
+  cloneItems(source: DiagramItem[]): DiagramItem[] {
     const groupMap = new Map<string, string>();
-    const fresh = source.map((i) => {
-      const n = { ...i, id: uid() } as DiagramItem;
+    return source.map((i) => {
+      const n = { ...i, id: uid(), locked: undefined } as DiagramItem;
       if (i.groupId) {
         if (!groupMap.has(i.groupId)) groupMap.set(i.groupId, uid());
         n.groupId = groupMap.get(i.groupId);
       }
       return n;
     });
+  }
+
+  /** Alt+drag: start dragging copies of the selection. Null if there aren't enough of something. */
+  startCopyDrag(): DiagramItem[] | null {
+    const source = this.selectedItems;
+    const msg = checkInventory(source.flatMap((i) => (i.type === 'resource' ? [i.resourceId] : [])), this.items, this.lookup);
+    if (msg) { this.onMessage(msg); return null; }
+    this.ghosts = this.cloneItems(source);
+    this.selection = this.ghosts.map((i) => i.id);
+    return this.ghosts;
+  }
+
+  /** Paste clipboard (or duplicate selection) as brand-new, independent items. */
+  paste(source = this.clipboard, offsetMode: 'paste' | 'duplicate' = 'paste') {
+    if (!source?.length) return;
+    const msg = checkInventory(source.filter((i) => i.type === 'resource').map((i) => (i as any).resourceId), this.items, this.lookup);
+    if (msg) { this.onMessage(msg); return; }
+    const fresh = this.cloneItems(source);
     const b = unionAABB(fresh.map((i) => this.aabb(i)));
     const v = this.viewport;
     this.pasteCount++;
@@ -381,6 +504,7 @@ export class EditorStore {
   }
 
   toggleGroup() {
+    if (this.blocked()) return;
     const items = this.selectedItems;
     if (this.selectionIsGroup) {
       const s = new Set(this.selection);
@@ -432,7 +556,7 @@ export class EditorStore {
   }
 
   nudge(dx: number, dy: number) {
-    if (!this.selection.length) return;
+    if (!this.selection.length || this.selectionLocked) return;
     const s = new Set(this.selection);
     const f = this.frame;
     this.commit(this.items.map((i) => (s.has(i.id) ? { ...i, x: i.x + dx, y: i.y + dy } : i)), { coalesce: 'nudge' });
@@ -442,7 +566,7 @@ export class EditorStore {
   /** Rotate selection by delta degrees around the frame center (used by sidebar input). */
   rotateSelectionTo(deg: number) {
     const f = this.frame;
-    if (!f) return;
+    if (!f || this.blocked()) return;
     const delta = deg - f.angle;
     const s = new Set(this.selection);
     this.commit(this.items.map((i) => {

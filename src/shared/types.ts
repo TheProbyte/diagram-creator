@@ -107,6 +107,8 @@ interface BaseItem {
   y: number;
   rotation: number; // degrees
   groupId?: string;
+  /** Locked items can be selected and unlocked, but not moved, turned, changed or deleted. */
+  locked?: boolean;
 }
 
 export interface ResourceItem extends BaseItem {
@@ -157,6 +159,12 @@ export interface DiagramSummary {
   updatedAt: number;
   version: number;
   thumbVersion: number;
+}
+
+export interface DeletedDiagram extends DiagramSummary {
+  deletedAt: number;
+  /** When it is removed for good. */
+  expiresAt: number;
 }
 
 export interface Diagram extends DiagramSummary {

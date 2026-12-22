@@ -88,7 +88,7 @@ export function promptDialog(o: { title: string; label: string; value?: string; 
 // Toasts
 
 let toastHost: HTMLDivElement | null = null;
-export function toast(message: string, kind: 'info' | 'error' | 'success' = 'info', ms = 3200) {
+export function toast(message: string, kind: 'info' | 'error' | 'success' = 'info', ms = 3200, action?: { label: string; onClick: () => void }) {
   if (!toastHost) {
     toastHost = document.createElement('div');
     toastHost.className = 'toast-host';
@@ -98,6 +98,12 @@ export function toast(message: string, kind: 'info' | 'error' | 'success' = 'inf
   const el = document.createElement('div');
   el.className = `toast toast-${kind}`;
   el.textContent = message;
+  if (action) {
+    const b = document.createElement('button');
+    b.textContent = action.label;
+    b.onclick = () => { el.remove(); action.onClick(); };
+    el.appendChild(b);
+  }
   toastHost.appendChild(el);
   requestAnimationFrame(() => el.classList.add('show'));
   setTimeout(() => {

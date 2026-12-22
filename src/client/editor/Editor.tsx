@@ -10,6 +10,8 @@ import { EditorController } from './controller';
 import { EventDialog, ExportFlow } from './ExportFlow';
 import { loadImage, renderThumb, resourceSummary } from './sheet';
 import { Sidebar } from './Sidebar';
+import { FloatingToolbar, arrangeMenu } from './FloatingToolbar';
+import { RowsDialog } from './RowsDialog';
 import { EditorStore } from './store';
 import { FONT, measureText } from './render';
 
@@ -68,10 +70,14 @@ function EditorView({ diagram, room, image: initialImage, user }: { diagram: Dia
   const [exportOpen, setExportOpen] = useState(() => new URLSearchParams(location.search).has('export'));
   const [drawer, setDrawer] = useState(false);
   const [conflictOpen, setConflictOpen] = useState(false);
+  const [arrange, setArrange] = useState<{ x: number; y: number } | null>(null);
+  const [rowsOpen, setRowsOpen] = useState(false);
+  const [engineReady, setEngineReady] = useState<CanvasEngine | null>(null);
 
   const ctl = useMemo(() => new EditorController(store, {
     editEvent: () => setEventOpen(true),
     editText: (id) => setEditingText(id),
+    makeRows: () => { setDrawer(false); setRowsOpen(true); },
     setImage: (img) => { setImage(img); engineRef.current?.setImage(img); },
   }), [store]);
 
@@ -85,6 +91,7 @@ function EditorView({ diagram, room, image: initialImage, user }: { diagram: Dia
     });
     engine.zoomListener = setZoom;
     engineRef.current = engine;
+    setEngineReady(engine);
     ctl.engine = engine;
     store.onMessage = (m) => toast(m, 'error', 4500);
     if (new URLSearchParams(location.search).has('export')) history.replaceState(null, '', location.pathname);
@@ -211,7 +218,7 @@ function EditorView({ diagram, room, image: initialImage, user }: { diagram: Dia
       if (mod && k.toLowerCase() === 'v') { handled(); s.paste(); return; }
       if (mod && k.toLowerCase() === 'd') { handled(); s.duplicate(); return; }
       if (mod && k.toLowerCase() === 'g') { handled(); s.toggleGroup(); return; }
-      if (mod && k.toLowerCase() === 'a') { handled(); s.select(s.items.map((i) => i.id)); return; }
+      if (mod && k.toLowerCase() === 'a') { handled(); s.select(s.items.filter((i) => !i.locked).map((i) => i.id)); return; }
       if (!s.selection.length) return;
       if (k === 'Delete' || k === 'Backspace') { handled(); s.deleteSelection(); return; }
       if (k.startsWith('Arrow')) {
@@ -246,6 +253,9 @@ function EditorView({ diagram, room, image: initialImage, user }: { diagram: Dia
   const mapEdit = s.mode === 'mapEdit';
   const normal = s.mode === 'normal';
   const contextItems: MenuEntry[] = menu?.onItem ? [
+    ...(s.selectionLocked ? [{ label: 'Unlock', icon: 'unlock' as IconName, onSelect: () => s.toggleLock() }] : [{ label: 'Lock in place', icon: 'lock' as IconName, onSelect: () => s.toggleLock() }]),
+    ...(s.selectionUnits.length > 1 && !s.selectionLocked ? [{ label: 'Line up or space evenly…', icon: 'alignCenterX' as IconName, onSelect: () => setArrange({ x: menu.x, y: menu.y }) }] : []),
+    'divider',
     { label: 'Duplicate', icon: 'copy', shortcut: `${MOD}D`, onSelect: () => s.duplicate() },
     { label: 'Copy', icon: 'copy', shortcut: `${MOD}C`, onSelect: () => s.copy() },
     { label: 'Delete', icon: 'trash', shortcut: 'Del', danger: true, onSelect: () => s.deleteSelection() },
@@ -258,7 +268,7 @@ function EditorView({ diagram, room, image: initialImage, user }: { diagram: Dia
     { label: 'Send to Back', icon: 'toBack', shortcut: `${MOD}−`, onSelect: () => s.layerExtreme(-1) },
   ] : [
     { label: 'Paste', icon: 'copy', shortcut: `${MOD}V`, onSelect: () => s.paste() },
-    { label: 'Select all', icon: 'pointer', shortcut: `${MOD}A`, onSelect: () => s.select(s.items.map((i) => i.id)) },
+    { label: 'Select all', icon: 'pointer', shortcut: `${MOD}A`, onSelect: () => s.select(s.items.filter((i) => !i.locked).map((i) => i.id)) },
   ];
 
   const eng = engineRef.current;
@@ -276,25 +286,23 @@ function EditorView({ diagram, room, image: initialImage, user }: { diagram: Dia
     <div className={`editor ${drawer ? 'drawer-open' : ''} mode-${s.mode}`}>
       <header className="toolbar">
         <div className="tb-group">
-          <button className="tb-btn" onClick={goBack} title="Back to My Diagrams" aria-label="Back to My Diagrams"><Icon name="back" /><span className="tb-label hide-sm">My Diagrams</span></button>
+          <button className="tb-btn" onClick={goBack} title="Back to My Diagrams" aria-label="Back to My Diagrams"><Icon name="back" /><span className="tb-label hide-lg">My Diagrams</span></button>
           <input className="name-input" value={s.name} onChange={(e) => s.setName(e.target.value)} aria-label="Diagram name" title={roomLabel(room.locationId)} />
         </div>
         <div className="tb-group tb-center">
           {!mapEdit && <>
-            <ToolBtn icon="pointer" label="Select" active={s.tool === 'select'} onClick={() => { s.tool = 'select'; s.emit(); }} />
-            <ToolBtn icon="hand" label="Pan (or hold Space)" active={s.tool === 'pan'} onClick={() => { s.tool = 'pan'; s.emit(); }} />
+            <ToolBtn icon="pointer" text="Select" label="Select and move items" active={s.tool === 'select'} onClick={() => { s.tool = 'select'; s.emit(); }} />
+            <ToolBtn icon="hand" text="Move map" label="Drag the map around (or hold Space)" active={s.tool === 'pan'} onClick={() => { s.tool = 'pan'; s.emit(); }} />
             <span className="tb-sep" />
-            <ToolBtn icon="undo" label={`Undo (${MOD}Z)`} disabled={!s.canUndo || !normal} onClick={() => s.undo()} />
-            <ToolBtn icon="redo" label={`Redo (${MOD}Shift+Z)`} disabled={!s.canRedo || !normal} onClick={() => s.redo()} />
+            <ToolBtn icon="undo" text="Undo" label={`Undo (${MOD}Z)`} disabled={!s.canUndo || !normal} onClick={() => s.undo()} />
+            <ToolBtn icon="redo" text="Redo" label={`Redo (${MOD}Shift+Z)`} disabled={!s.canRedo || !normal} onClick={() => s.redo()} />
             <span className="tb-sep hide-md" />
           </>}
-          <ToolBtn className="hide-md" icon="zoomOut" label="Zoom out" onClick={() => eng?.zoomAt(0.8)} />
-          <ToolBtn className="hide-md" icon="zoomIn" label="Zoom in" onClick={() => eng?.zoomAt(1.25)} />
-          <ToolBtn className="hide-md" icon="fit" label="Fit to screen" onClick={() => eng?.fit()} />
+          <ToolBtn className="hide-md" icon="zoomOut" text="Zoom out" label="Zoom out" onClick={() => eng?.zoomAt(0.8)} />
+          <ToolBtn className="hide-md" icon="zoomIn" text="Zoom in" label="Zoom in" onClick={() => eng?.zoomAt(1.25)} />
+          <ToolBtn className="hide-md" icon="fit" text="Fit" label="Fit the whole room on screen" onClick={() => eng?.fit()} />
           {!mapEdit && <>
-            <ToolBtn className="hide-md" icon="magnet" label={s.snapEnabled ? 'Snapping on (hold Ctrl to place freely)' : 'Snapping off'} active={s.snapEnabled} onClick={() => { s.snapEnabled = !s.snapEnabled; s.emit(); }} />
-            {sel > 1 && normal && <ToolBtn className="hide-md" icon={s.selectionIsGroup ? 'ungroup' : 'group'} label={s.selectionIsGroup ? `Ungroup Resources (${MOD}G)` : `Group Resources (${MOD}G)`} onClick={() => s.toggleGroup()} />}
-            {sel > 0 && normal && <ToolBtn className="hide-md" icon="trash" label="Delete selected (Del)" onClick={() => s.deleteSelection()} />}
+            <ToolBtn className="hide-md" icon="magnet" text="Snap" label={s.snapEnabled ? 'Snapping on: items line up with each other (hold Ctrl to place freely)' : 'Snapping off'} active={s.snapEnabled} onClick={() => { s.snapEnabled = !s.snapEnabled; s.emit(); }} />
           </>}
           <button className="tb-btn show-md" onClick={(e) => { const r = e.currentTarget.getBoundingClientRect(); setOverflow({ x: r.right, y: r.bottom + 6 }); }} aria-label="More tools"><Icon name="more" /></button>
         </div>
@@ -323,15 +331,8 @@ function EditorView({ diagram, room, image: initialImage, user }: { diagram: Dia
           )}
           {editingText && <TextEditOverlay store={s} engine={eng} id={editingText} onDone={() => setEditingText(null)} />}
           {s.mode === 'resourceEdit' && <div className="mode-banner">Editing resource for this room · <button className="link" onClick={() => ctl.exitResourceEdit()}>Exit</button></div>}
-          {/* mobile quick actions */}
-          {sel > 0 && normal && (
-            <div className="quick-actions">
-              <button onClick={() => s.rotateSelectionTo(((s.frame?.angle ?? 0) + 15) % 360)} aria-label="Rotate 15 degrees"><Icon name="rotate" /></button>
-              <button onClick={() => s.duplicate()} aria-label="Duplicate"><Icon name="copy" /></button>
-              <button onClick={(e) => { const r = e.currentTarget.getBoundingClientRect(); setMenu({ x: r.left, y: r.top - 8, onItem: true }); }} aria-label="More actions"><Icon name="moreV" /></button>
-              <button onClick={() => s.deleteSelection()} aria-label="Delete" className="danger"><Icon name="trash" /></button>
-            </div>
-          )}
+          <FloatingToolbar store={s} engine={engineReady} hidden={!!editingText} mod={MOD}
+            onMore={(x, y) => setMenu({ x, y, onItem: true })} onArrange={(x, y) => setArrange({ x, y })} />
           <button className="fab show-mobile" onClick={() => setDrawer(true)}><Icon name={sel ? 'sliders' : 'plus'} /> {sel ? 'Item settings' : 'Add furniture'}</button>
         </main>
       </div>
@@ -343,6 +344,8 @@ function EditorView({ diagram, room, image: initialImage, user }: { diagram: Dia
       </footer>
 
       {menu && <Menu x={menu.x} y={menu.y} items={contextItems} onClose={() => setMenu(null)} />}
+      {arrange && <Menu x={arrange.x} y={arrange.y} items={arrangeMenu(s)} onClose={() => setArrange(null)} />}
+      {rowsOpen && <RowsDialog store={s} onClose={() => setRowsOpen(false)} onPlace={(id, layout) => { if (ctl.placeRows(id, layout)) setRowsOpen(false); }} />}
       {overflow && <Menu x={overflow.x} y={overflow.y} align="right" items={overflowItems} onClose={() => setOverflow(null)} />}
       {eventOpen && <EventDialog store={s} onClose={() => setEventOpen(false)} />}
       {exportOpen && <ExportFlow store={s} image={image} onClose={() => setExportOpen(false)} />}
@@ -359,10 +362,10 @@ function EditorView({ diagram, room, image: initialImage, user }: { diagram: Dia
   );
 }
 
-function ToolBtn({ icon, label, onClick, active, disabled, className = '' }: { icon: IconName; label: string; onClick: () => void; active?: boolean; disabled?: boolean; className?: string }) {
+function ToolBtn({ icon, text, label, onClick, active, disabled, className = '' }: { icon: IconName; text: string; label: string; onClick: () => void; active?: boolean; disabled?: boolean; className?: string }) {
   return (
-    <button className={`tb-btn ${active ? 'active' : ''} ${className}`} onClick={onClick} disabled={disabled} title={label} aria-label={label} aria-pressed={active}>
-      <Icon name={icon} />
+    <button className={`tb-btn tb-tool ${active ? 'active' : ''} ${className}`} onClick={onClick} disabled={disabled} title={label} aria-label={label} aria-pressed={active}>
+      <Icon name={icon} /><span className="tb-word">{text}</span>
     </button>
   );
 }

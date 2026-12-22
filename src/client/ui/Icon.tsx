@@ -59,6 +59,17 @@ const P: Record<string, string> = {
   menu: 'M3 12h18M3 6h18M3 18h18',
   package: 'M16.5 9.4L7.5 4.21M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16zM3.27 6.96L12 12.01l8.73-5.05M12 22.08V12',
   building: 'M6 22V4a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v18zM6 12H4a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2h2M18 9h2a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-2M10 6h4M10 10h4M10 14h4M10 18h4',
+  lock: 'M5 11h14a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2zM7 11V7a5 5 0 0 1 10 0v4',
+  unlock: 'M5 11h14a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2zM7 11V7a5 5 0 0 1 9.9-1',
+  rows: 'M4 6h2.5M10.75 6h2.5M17.5 6H20M4 12h2.5M10.75 12h2.5M17.5 12H20M4 18h2.5M10.75 18h2.5M17.5 18H20',
+  alignLeft: 'M4 3v18M8 5h12v5H8zM8 14h7v5H8z',
+  alignCenterX: 'M12 2v3M12 10v4M12 19v3M4 5h16v5H4zM7 14h10v5H7z',
+  alignRight: 'M20 3v18M4 5h12v5H4zM9 14h7v5H9z',
+  alignTop: 'M3 4h18M5 8h5v12H5zM14 8h5v7h-5z',
+  alignMiddle: 'M2 12h3M10 12h4M19 12h3M5 4h5v16H5zM14 7h5v10h-5z',
+  alignBottom: 'M3 20h18M5 4h5v12H5zM14 9h5v7h-5z',
+  spaceX: 'M3 4v16M21 4v16M9 7h6v10H9z',
+  spaceY: 'M4 3h16M4 21h16M7 9h10v6H7z',
   home: 'M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM9 22V12h6v10',
 };
 

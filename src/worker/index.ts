@@ -304,7 +304,7 @@ const full = (r: DiagramRow) => ({ ...summary(r), ownerId: r.owner_id, event: JS
 
 async function ownDiagram(env: Env, user: User, id: string): Promise<DiagramRow> {
   const row = await env.DB.prepare(
-    `SELECT id, owner_id, name, location_id, event_json, doc_json, event_date, version, created_at, updated_at, thumb_version FROM diagrams WHERE id = ?`,
+    `SELECT id, owner_id, name, location_id, event_json, doc_json, event_date, version, created_at, updated_at, thumb_version FROM diagrams WHERE id = ? AND deleted_at IS NULL`,
   ).bind(id).first<DiagramRow>();
   if (!row || row.owner_id !== user.id) throw new HttpError(404, 'Diagram not found.');
   return row;
@@ -504,7 +504,7 @@ route('GET', '/api/diagrams', async (req, env) => {
   const user = await requireUser(req, env);
   const rows = await env.DB.prepare(
     `SELECT id, owner_id, name, location_id, '' AS event_json, '' AS doc_json, event_date, version, created_at, updated_at, thumb_version
-     FROM diagrams WHERE owner_id = ? ORDER BY updated_at DESC`,
+     FROM diagrams WHERE owner_id = ? AND deleted_at IS NULL ORDER BY updated_at DESC`,
   ).bind(user.id).all<DiagramRow>();
   return json({ diagrams: rows.results.map(summary) });
 });
@@ -539,7 +539,7 @@ route('PUT', '/api/diagrams/:id', async (req, env, p) => {
     throw new HttpError(409, 'This diagram was changed somewhere else (another tab or device).', { currentVersion: cur.version });
   if (!Array.isArray(b.doc?.items)) throw new HttpError(400, 'Invalid diagram.');
   const res = await env.DB.prepare(
-    `UPDATE diagrams SET name = ?, event_json = ?, doc_json = ?, event_date = ?, version = version + 1, updated_at = ? WHERE id = ? AND owner_id = ? AND version = ? RETURNING version, updated_at`,
+    `UPDATE diagrams SET name = ?, event_json = ?, doc_json = ?, event_date = ?, version = version + 1, updated_at = ? WHERE id = ? AND owner_id = ? AND version = ? AND deleted_at IS NULL RETURNING version, updated_at`,
   ).bind(cleanName(b.name, cur.name), JSON.stringify(b.event), JSON.stringify(b.doc), b.event?.eventDate || null, now(), p.id, user.id, cur.version).first<{ version: number; updated_at: number }>();
   if (!res) throw new HttpError(409, 'This diagram was changed somewhere else (another tab or device).');
   return json({ version: res.version, updatedAt: res.updated_at });
@@ -569,7 +569,35 @@ route('POST', '/api/diagrams/:id/duplicate', async (req, env, p) => {
 route('DELETE', '/api/diagrams/:id', async (req, env, p) => {
   const user = await requireUser(req, env);
   await ownDiagram(env, user, p.id);
-  await env.DB.prepare(`DELETE FROM diagrams WHERE id = ? AND owner_id = ?`).bind(p.id, user.id).run();
+  await env.DB.prepare(`UPDATE diagrams SET deleted_at = ? WHERE id = ? AND owner_id = ?`).bind(now(), p.id, user.id).run();
+  return json({ ok: true });
+});
+
+// ---- Recently Deleted: kept for TRASH_DAYS, then removed for good
+const TRASH_DAYS = 30;
+const TRASH_MS = TRASH_DAYS * 86_400_000;
+
+route('GET', '/api/trash', async (req, env) => {
+  const user = await requireUser(req, env);
+  await env.DB.prepare(`DELETE FROM diagrams WHERE deleted_at IS NOT NULL AND deleted_at < ?`).bind(now() - TRASH_MS).run();
+  const rows = await env.DB.prepare(
+    `SELECT id, owner_id, name, location_id, '' AS event_json, '' AS doc_json, event_date, version, created_at, updated_at, thumb_version, deleted_at
+     FROM diagrams WHERE owner_id = ? AND deleted_at IS NOT NULL ORDER BY deleted_at DESC`,
+  ).bind(user.id).all<DiagramRow & { deleted_at: number }>();
+  return json({ diagrams: rows.results.map((r) => ({ ...summary(r), deletedAt: r.deleted_at, expiresAt: r.deleted_at + TRASH_MS })) });
+});
+
+route('POST', '/api/trash/:id/restore', async (req, env, p) => {
+  const user = await requireUser(req, env);
+  const res = await env.DB.prepare(`UPDATE diagrams SET deleted_at = NULL WHERE id = ? AND owner_id = ? AND deleted_at IS NOT NULL RETURNING id`).bind(p.id, user.id).first();
+  if (!res) throw new HttpError(404, 'That diagram is no longer in Recently Deleted.');
+  return json({ ok: true });
+});
+
+route('DELETE', '/api/trash/:id', async (req, env, p) => {
+  const user = await requireUser(req, env);
+  // only ever removes something that is already in Recently Deleted
+  await env.DB.prepare(`DELETE FROM diagrams WHERE id = ? AND owner_id = ? AND deleted_at IS NOT NULL`).bind(p.id, user.id).run();
   return json({ ok: true });
 });
 

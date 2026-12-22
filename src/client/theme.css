@@ -30,7 +30,7 @@
 
   /* Sizes */
   --control-height: 42px;   /* buttons + inputs: large enough for easy clicking */
-  --toolbar-height: 60px;   /* editor top bar — fixed, never grows */
+  --toolbar-height: 64px;   /* editor top bar — fixed, never grows */
   --sidebar-width: 312px;
   --bottombar-height: 36px;
 

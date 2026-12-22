@@ -5,6 +5,7 @@ import { navigate, useLocation } from './router';
 import { LoginPage } from './pages/Login';
 import { Dashboard } from './pages/Dashboard';
 import { RoomPicker } from './pages/RoomPicker';
+import { TrashPage } from './pages/Trash';
 import { EditorPage } from './editor/Editor';
 
 export function App() {
@@ -31,5 +32,6 @@ export function App() {
   const editor = loc.path.match(/^\/d\/([\w-]+)$/);
   if (editor) return <EditorPage id={editor[1]} user={user} />;
   if (loc.path === '/new') return <RoomPicker user={user} onSignOut={signOut} at={new URLSearchParams(loc.search).get('at')} />;
+  if (loc.path === '/deleted') return <TrashPage user={user} onSignOut={signOut} />;
   return <Dashboard user={user} onSignOut={signOut} />;
 }

@@ -19,12 +19,6 @@ export function Sidebar({ store, ctl, isManager }: { store: EditorStore; ctl: Ed
       <AddSection store={store} ctl={ctl} />
       {sel.length > 0 ? <SelectionSettings store={store} ctl={ctl} isManager={isManager} /> : <EventCard store={store} ctl={ctl} />}
       <ResourceGrid store={store} ctl={ctl} isManager={isManager} />
-      {isManager && (
-        <section className="side-section">
-          <h3 className="side-title">Room settings <span className="badge">Manager</span></h3>
-          <button className="btn btn-block" onClick={() => ctl.enterMapEdit()}><Icon name="map" size={18} /> Edit room map</button>
-        </section>
-      )}
     </div>
   );
 }
@@ -39,7 +33,10 @@ function AddSection({ store, ctl }: { store: EditorStore; ctl: EditorController 
           <Icon name="text" size={18} /> Text
         </button>
         <button className="btn add-btn" onClick={(e) => { const r = e.currentTarget.getBoundingClientRect(); setMenu({ x: r.left, y: r.bottom + 6 }); }}>
-          <Icon name="shapes" size={18} /> Shape <Icon name="chevronDown" size={16} />
+          <Icon name="shapes" size={18} /> Shape
+        </button>
+        <button className="btn add-btn" title="Add rows of chairs or tables, evenly spaced" onClick={() => ctl.makeRows()}>
+          <Icon name="rows" size={18} /> Rows
         </button>
       </div>
       {menu && (
@@ -59,11 +56,9 @@ function EventCard({ store, ctl }: { store: EditorStore; ctl: EditorController }
   const empty = !e.eventName && !e.eventDate;
   return (
     <section className="side-section">
-      <h3 className="side-title">Event details</h3>
-      <div className="event-card">
-        {empty ? (
-          <p className="muted small">No event details yet. You can add them now or when you download.</p>
-        ) : (
+      {!empty && <h3 className="side-title">Event details</h3>}
+      <div className={empty ? '' : 'event-card'}>
+        {!empty && (
           <>
             <div className="event-name">{e.eventName || 'Untitled event'}</div>
             {e.ministry && <div className="muted small">{e.ministry}</div>}
@@ -71,7 +66,7 @@ function EventCard({ store, ctl }: { store: EditorStore; ctl: EditorController }
             {e.startTime && <div className="small muted">Starts {formatTime(e.startTime)} · Set up by {formatTime(e.setupBy)}</div>}
           </>
         )}
-        <button className="btn btn-sm" onClick={() => ctl.editEvent()}><Icon name="edit" size={15} /> {empty ? 'Add details' : 'Edit details'}</button>
+        <button className={`btn btn-sm ${empty ? 'btn-block' : ''}`} onClick={() => ctl.editEvent()}><Icon name={empty ? 'calendar' : 'edit'} size={15} /> {empty ? 'Add event details' : 'Edit details'}</button>
       </div>
     </section>
   );
@@ -84,6 +79,15 @@ function SelectionSettings({ store, ctl, isManager }: { store: EditorStore; ctl:
   const single = sel.length === 1 ? sel[0] : null;
   const allResources = sel.every((i) => i.type === 'resource');
   const f = store.frame;
+  const [more, setMoreState] = useState(() => localStorage.getItem('np-more') === '1');
+  const setMore = (v: boolean) => { localStorage.setItem('np-more', v ? '1' : ''); setMoreState(v); };
+  if (store.selectionLocked) return (
+    <section className="side-section">
+      <h3 className="side-title"><Icon name="lock" size={15} /> Locked in place</h3>
+      <p className="muted small">Unlock {sel.length > 1 ? 'these items' : 'this item'} to move or change {sel.length > 1 ? 'them' : 'it'}.</p>
+      <button className="btn btn-sm" onClick={() => store.toggleLock()}><Icon name="unlock" size={15} /> Unlock</button>
+    </section>
+  );
   return (
     <section className="side-section">
       <h3 className="side-title">
@@ -94,42 +98,34 @@ function SelectionSettings({ store, ctl, isManager }: { store: EditorStore; ctl:
       {single?.type === 'shape' && <ShapeSettings store={store} item={single} />}
       {single?.type === 'resource' && <ResourceInfo store={store} def={store.lookup(single.resourceId)} />}
 
-      {f && (single?.type !== 'shape' || single.shape !== 'line') && (
-        <div className="field-row">
-          <label className="field compact">
-            <span className="field-label">Rotation</span>
-            <div className="input-suffix">
-              <input className="input input-sm" type="number" step={15} value={Math.round(f.angle * 10) / 10}
-                onChange={(e) => { const v = Number(e.target.value); if (Number.isFinite(v)) store.rotateSelectionTo(((v % 360) + 360) % 360); }} />
-              <span>°</span>
+      <button className="more-toggle" aria-expanded={more} onClick={() => setMore(!more)}>
+        <Icon name={more ? 'chevronDown' : 'chevronRight'} size={16} /> More options
+      </button>
+      {more && (
+        <div className="more-body">
+          {f && (single?.type !== 'shape' || single.shape !== 'line') && (
+            <div className="field-row">
+              <label className="field compact">
+                <span className="field-label">Rotation</span>
+                <div className="input-suffix">
+                  <input className="input input-sm" type="number" step={15} value={Math.round(f.angle * 10) / 10}
+                    onChange={(e) => { const v = Number(e.target.value); if (Number.isFinite(v)) store.rotateSelectionTo(((v % 360) + 360) % 360); }} />
+                  <span>°</span>
+                </div>
+              </label>
+              <PositionFields store={store} />
             </div>
-          </label>
-          <PositionFields store={store} />
-        </div>
-      )}
-
-      <div className="chip-row">
-        <button className="btn btn-sm" onClick={() => store.duplicate()}><Icon name="copy" size={15} /> Duplicate</button>
-        {sel.length > 1 && (
-          <button className="btn btn-sm" onClick={() => store.toggleGroup()}>
-            <Icon name={store.selectionIsGroup ? 'ungroup' : 'group'} size={15} /> {store.selectionIsGroup ? 'Ungroup' : 'Group'}
-          </button>
-        )}
-        <button className="btn btn-sm btn-danger-ghost" onClick={() => store.deleteSelection()}><Icon name="trash" size={15} /> Delete</button>
-      </div>
-
-      {isManager && single?.type === 'resource' && (
-        <div className="manager-box">
-          <div className="manager-head"><span>Manager resource settings</span></div>
-          <p className="muted small">Change this resource's size, color or quantity for everyone using this room.</p>
-          <button className="btn btn-sm" onClick={() => ctl.startResourceEdit(single.resourceId)}><Icon name="edit" size={15} /> Edit resource</button>
-        </div>
-      )}
-      {isManager && sel.length > 1 && allResources && (
-        <div className="manager-box">
-          <div className="manager-head"><span>Manager</span></div>
-          <p className="muted small">Save this arrangement (for example a table with chairs) as a single furniture item for this room.</p>
-          <button className="btn btn-sm" onClick={() => ctl.saveAsComposite()}><Icon name="package" size={15} /> Save as room resource</button>
+          )}
+          {isManager && single?.type === 'resource' && (
+            <button className="btn btn-sm btn-block" title="Change its size, color or quantity for everyone using this room" onClick={() => ctl.startResourceEdit(single.resourceId)}>
+              <Icon name="edit" size={15} /> Edit resource <span className="badge">Manager</span>
+            </button>
+          )}
+          {isManager && sel.length > 1 && allResources && (
+            <button className="btn btn-sm btn-block" title="Save this arrangement as one furniture item for this room" onClick={() => ctl.saveAsComposite()}>
+              <Icon name="package" size={15} /> Save as room resource <span className="badge">Manager</span>
+            </button>
+          )}
         </div>
       )}
     </section>
@@ -264,14 +260,16 @@ function ResourceGrid({ store, ctl, isManager }: { store: EditorStore; ctl: Edit
         {shown.map((r) => {
           const avail = available(r, store, usage);
           const used = r.parts?.length ? null : usage.get(r.id) ?? 0;
+          // only say something when there's something to say
+          const count = avail <= 0 ? 'None left' : r.quantity != null && used !== null ? `${used} of ${r.quantity} used` : used ? `${used} used` : used === null && avail !== Infinity ? `${avail} available` : '';
           return (
             <button key={r.id} className="res-card" disabled={avail <= 0} draggable={avail > 0}
               onDragStart={(e) => { e.dataTransfer.setData('text/x-np-resource', r.id); e.dataTransfer.effectAllowed = 'copy'; }}
               onClick={() => store.addResource(r.id)} title={`Add ${r.name}`}>
-              <img src={resourcePreview(r, store.lookup)} alt="" width={48} height={48} draggable={false} />
-              <span className="res-name">{r.name}</span>
-              <span className={`res-count ${avail <= 0 ? 'out' : ''}`}>
-                {used !== null ? (r.quantity == null ? `Used: ${used}` : `Used: ${used}/${r.quantity}`) : avail === Infinity ? 'Ready-made set' : avail > 0 ? `${avail} available` : 'None left'}
+              <img src={resourcePreview(r, store.lookup)} alt="" width={34} height={34} draggable={false} />
+              <span className="res-text">
+                <span className="res-name">{r.name}</span>
+                {count && <span className={`res-count ${avail <= 0 ? 'out' : ''}`}>{count}</span>}
               </span>
             </button>
           );

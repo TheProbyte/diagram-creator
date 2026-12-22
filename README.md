@@ -87,7 +87,7 @@ npx wrangler d1 execute DB --remote --command "UPDATE users SET role='manager' W
   a map show "Map coming soon". Managers can also upload a map from the editor
   (**Edit room map → Replace image**) without a deploy.
 - **Add a room/building/campus:** add a node to `LOCATION_TREE` in
-  `src/shared/locations.ts`. `kind` picks its starter furniture list.
+  `src/shared/locations.ts`. Its starter furniture list goes in `src/shared/defaultResources.ts`.
 - **Calibrate a room (manager):** open any diagram for the room → **Edit map** →
   **Measure a known distance** across something like the 8-foot table in the
   map's reference section → enter its length in feet. Then drag the white crop
@@ -97,6 +97,11 @@ npx wrangler d1 execute DB --remote --command "UPDATE users SET role='manager' W
   color, quantity, etc. for that room only. **Add New Resource** creates one;
   select several pieces → **Save as room resource** makes a prebuilt
   arrangement (like a table with chairs) that counts each piece against inventory.
+
+## Deleted diagrams
+
+Deleting a diagram moves it to **Recently Deleted** for 30 days (`TRASH_DAYS`
+in `src/worker/index.ts`), where it can be restored. After that it is removed.
 
 ## Colors and spacing
 
@@ -113,6 +118,7 @@ shadows, font, toolbar/sidebar sizes) is in **`src/client/theme.css`**.
 | Delete / Backspace | Delete |
 | Arrows (Shift = ×10) | Nudge by one map pixel |
 | Shift + drag | Move in a straight line (up/down or side to side) |
+| Alt + drag | Drag out a copy (add Shift to keep it in line) |
 | + / − | Bring forward / send backward (past the next overlapping item) |
 | Ctrl/⌘ + / − | Bring to front / send to back |
 | Hold Space, or middle mouse | Pan |

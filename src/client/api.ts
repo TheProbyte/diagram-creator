@@ -1,5 +1,5 @@
 // Small fetch wrapper for the Worker API.
-import type { Diagram, DiagramDoc, DiagramSummary, EventInfo, MapConfig, ResourceDef, RoomData, User } from '../shared/types';
+import type { DeletedDiagram, Diagram, DiagramDoc, DiagramSummary, EventInfo, MapConfig, ResourceDef, RoomData, User } from '../shared/types';
 
 export class ApiError extends Error {
   constructor(public status: number, message: string, public data: any = {}) {
@@ -56,5 +56,8 @@ export const api = {
   renameDiagram: (id: string, name: string) => call<{ version: number }>('PATCH', `/api/diagrams/${id}`, { name }),
   duplicateDiagram: (id: string) => call<{ diagram: DiagramSummary }>('POST', `/api/diagrams/${id}/duplicate`, {}),
   deleteDiagram: (id: string) => call('DELETE', `/api/diagrams/${id}`),
+  trash: () => call<{ diagrams: DeletedDiagram[] }>('GET', '/api/trash'),
+  restoreDiagram: (id: string) => call('POST', `/api/trash/${id}/restore`, {}),
+  deleteForever: (id: string) => call('DELETE', `/api/trash/${id}`),
   saveThumb: (id: string, blob: Blob) => call<{ thumbVersion: number }>('PUT', `/api/diagrams/${id}/thumb`, undefined, blob, 'image/jpeg'),
 };

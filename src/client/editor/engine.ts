@@ -18,8 +18,8 @@ type Handle =
 
 type Interaction =
   | { kind: 'none' }
-  | { kind: 'pending'; sx: number; sy: number; hitId: string | null; shift: boolean; toggleOff?: string[]; touch: boolean; pointerType: string; longPress?: number }
-  | { kind: 'move'; startW: { x: number; y: number }; orig: Map<string, DiagramItem>; box: AABB; others: AABB[]; memo: SnapMemo; frame: Frame | null; last?: { x: number; y: number } }
+  | { kind: 'pending'; sx: number; sy: number; hitId: string | null; shift: boolean; toggleOff?: string[]; lockedId?: string; touch: boolean; pointerType: string; longPress?: number }
+  | { kind: 'move'; startW: { x: number; y: number }; orig: Map<string, DiagramItem>; box: AABB; others: AABB[]; memo: SnapMemo; frame: Frame | null; last?: { x: number; y: number }; before?: string[] }
   | { kind: 'marquee'; sx: number; sy: number; ex: number; ey: number; add: boolean; base: string[] }
   | { kind: 'pan'; sx: number; sy: number; ox: number; oy: number }
   | { kind: 'rotate'; c: { x: number; y: number }; a0: number; orig: Map<string, DiagramItem>; frame: Frame; labelAt: { x: number; y: number } }
@@ -365,8 +365,11 @@ export class CanvasEngine {
       }
     }
 
-    const hitId = this.hitItem(p.x, p.y);
-    this.it = { kind: 'pending', sx: p.x, sy: p.y, hitId, shift: e.shiftKey, touch, pointerType: e.pointerType };
+    // Locked items act like part of the floor: a click selects them, a drag starts a selection box.
+    const under = this.hitItem(p.x, p.y);
+    const lockedId = under && s.itemById(under)?.locked ? under : undefined;
+    const hitId = lockedId ? null : under;
+    this.it = { kind: 'pending', sx: p.x, sy: p.y, hitId, lockedId, shift: e.shiftKey, touch, pointerType: e.pointerType };
     if (hitId) {
       const selected = s.selection.includes(hitId);
       if (e.shiftKey && s.mode === 'normal') {
@@ -374,7 +377,7 @@ export class CanvasEngine {
         const group = s.expandGroups([hitId]);
         // Already selected: only deselect if this turns out to be a click, so Shift+drag can move it.
         if (selected) this.it.toggleOff = group;
-        else s.select([...s.selection, ...group]);
+        else s.select([...this.unlockedSelection(), ...group]);
       } else if (!selected) s.select([hitId]);
       if (touch) {
         const it = this.it;
@@ -418,9 +421,9 @@ export class CanvasEngine {
       const moved = Math.hypot(p.x - it.sx, p.y - it.sy) > (it.touch ? 8 : 3);
       if (!moved) return;
       if (it.longPress) clearTimeout(it.longPress);
-      if (it.hitId) this.startMove(it.sx, it.sy);
+      if (it.hitId) this.startMove(it.sx, it.sy, e.altKey);
       else if (it.touch) this.it = { kind: 'pan', sx: it.sx, sy: it.sy, ox: this.ox, oy: this.oy };
-      else this.it = { kind: 'marquee', sx: it.sx, sy: it.sy, ex: p.x, ey: p.y, add: it.shift, base: it.shift ? [...s.selection] : [] };
+      else this.it = { kind: 'marquee', sx: it.sx, sy: it.sy, ex: p.x, ey: p.y, add: it.shift, base: it.shift ? this.unlockedSelection() : [] };
     }
 
     const cur = this.it;
@@ -435,7 +438,7 @@ export class CanvasEngine {
         const a = this.toWorld(Math.min(cur.sx, cur.ex), Math.min(cur.sy, cur.ey));
         const b = this.toWorld(Math.max(cur.sx, cur.ex), Math.max(cur.sy, cur.ey));
         const rect = { minX: a.x, minY: a.y, maxX: b.x, maxY: b.y };
-        const hits = s.items.filter((i) => aabbOverlap(polyAABB(this.polys(i)), rect)).map((i) => i.id);
+        const hits = s.items.filter((i) => !i.locked && aabbOverlap(polyAABB(this.polys(i)), rect)).map((i) => i.id);
         const next = s.expandGroups([...new Set([...cur.base, ...hits])]);
         s.selection = next;
         s.frame = s.computeFrame();
@@ -479,6 +482,7 @@ export class CanvasEngine {
       case 'pending': {
         if (it.longPress) clearTimeout(it.longPress);
         if (it.toggleOff) s.select(s.selection.filter((id) => !it.toggleOff!.includes(id)));
+        else if (it.lockedId && !it.shift && s.mode === 'normal') s.select([it.lockedId]);
         else if (!it.hitId && !it.shift && s.mode === 'normal') s.select([]);
         else if (it.hitId && !it.shift && s.selection.length > 1 && !s.selectionIsGroup) {
           // click on one item of a multi-selection selects just that item (or its group)
@@ -505,7 +509,8 @@ export class CanvasEngine {
         if (s.transient) {
           const frame = s.frame;
           const t = s.transient;
-          s.commit(s.items.map((i) => t.get(i.id) ?? i));
+          const copies = s.ghosts.map((g) => t.get(g.id) ?? g);
+          s.commit([...s.items.map((i) => t.get(i.id) ?? i), ...copies]);
           if (it.kind !== 'resize' && it.kind !== 'lineEnd' && frame) { s.frame = frame; s.emit(); }
         }
         if (it.kind === 'resize' && s.resourceDraft) s.emit();
@@ -530,6 +535,8 @@ export class CanvasEngine {
     if (it.kind === 'pending' && it.longPress) clearTimeout(it.longPress);
     if (this.store.transient) {
       this.store.transient = null;
+      this.store.ghosts = [];
+      if (it.kind === 'move' && it.before) this.store.selection = it.before;
       this.store.frame = this.store.computeFrame();
       this.store.recomputeConflicts();
     }
@@ -539,13 +546,19 @@ export class CanvasEngine {
     this.schedule();
   }
 
-  private startMove(sx: number, sy: number) {
+  private unlockedSelection() { return this.store.selectedItems.filter((i) => !i.locked).map((i) => i.id); }
+
+  private startMove(sx: number, sy: number, copy = false) {
     const s = this.store;
+    const before = copy ? [...s.selection] : undefined;
+    const copies = copy ? s.startCopyDrag() : null;
+    if (copy && !copies) { this.it = { kind: 'none' }; return; }
+    if (copy) this.canvas.style.cursor = 'copy';
     const sel = new Set(s.selection);
-    const orig = new Map(s.selectedItems.map((i) => [i.id, i]));
+    const orig = new Map((copies ?? s.selectedItems.filter((i) => !i.locked)).map((i) => [i.id, i]));
     const box = unionAABB([...orig.values()].map((i) => polyAABB(this.polys(i))));
     const others = s.items.filter((i) => !sel.has(i.id)).map((i) => polyAABB(this.polys(i)));
-    this.it = { kind: 'move', startW: this.toWorld(sx, sy), orig, box, others, memo: {}, frame: s.frame ? { ...s.frame } : null };
+    this.it = { kind: 'move', startW: this.toWorld(sx, sy), orig, box, others, memo: {}, frame: s.frame ? { ...s.frame } : null, before };
   }
 
   private doMove(p: { x: number; y: number }, e: { shiftKey: boolean; ctrlKey: boolean; metaKey: boolean }) {
@@ -697,7 +710,7 @@ export class CanvasEngine {
     const p = this.local(e);
     const id = this.hitItem(p.x, p.y);
     const item = id ? this.store.itemById(id) : null;
-    if (item?.type === 'text' && this.store.mode === 'normal') {
+    if (item?.type === 'text' && !item.locked && this.store.mode === 'normal') {
       this.store.select([item.id]);
       this.cb.onEditText(item.id);
     }
@@ -707,6 +720,7 @@ export class CanvasEngine {
     this.ctrlDown = e.ctrlKey || e.metaKey;
     // pressing or releasing Shift mid-drag straightens or frees the move right away
     if (e.key === 'Shift' && this.it.kind === 'move' && this.it.last) this.doMove(this.it.last, e);
+    if (e.key === 'Alt' && this.it.kind !== 'none') e.preventDefault(); // keep Alt+drag from opening the browser menu
     if (e.code === 'Space') {
       const t = e.target as HTMLElement;
       if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable || t.tagName === 'BUTTON' || t.tagName === 'SELECT')) return;
@@ -729,7 +743,7 @@ export class CanvasEngine {
       cursor = h.kind === 'rotate' ? 'grab' : h.kind === 'resize' ? rotatedCursor(h.dir, this.store.frame?.angle ?? 0) : 'crosshair';
     } else {
       hover = this.hitItem(sx, sy);
-      if (hover) cursor = 'move';
+      if (hover) cursor = this.store.itemById(hover)?.locked ? 'pointer' : 'move';
     }
     if (hover !== this.hoverId) { this.hoverId = hover; this.schedule(); }
     this.canvas.style.cursor = cursor;
@@ -787,6 +801,19 @@ export class CanvasEngine {
       ctx.setLineDash([]);
     }
     this.drawRotLabel(ctx);
+    this.overlayListener?.(this.selectionBox());
+  }
+
+  /** Called after every redraw with the selection's box on screen (null = nothing to attach a toolbar to). */
+  overlayListener: ((box: AABB | null) => void) | null = null;
+
+  private selectionBox(): AABB | null {
+    const s = this.store, f = s.frame;
+    if (!f || !s.selection.length || s.mode !== 'normal' || (this.it.kind !== 'none' && this.it.kind !== 'pending')) return null;
+    const pts = rectPoly(f.cx, f.cy, f.w, f.h, f.angle).map((p) => this.toScreen(p.x, p.y));
+    // keep clear of the rotate handle too, whichever side it is on
+    for (const h of this.handles) if (h.kind === 'rotate') pts.push({ x: h.x, y: h.y - 16 }, { x: h.x, y: h.y + 16 });
+    return polyAABB([pts]);
   }
 
   private drawMap() {
@@ -912,9 +939,10 @@ export class CanvasEngine {
     });
     const single = live.length === 1 ? live[0] : null;
     const isLine = single?.type === 'shape' && single.shape === 'line';
-    ctx.strokeStyle = blue;
+    const locked = s.selectionLocked;
+    ctx.strokeStyle = locked ? '#7b786f' : blue;
     ctx.lineWidth = 1.5;
-    if (!isLine) {
+    if (!isLine || locked) {
       ctx.setLineDash([5, 4]);
       ctx.beginPath();
       corners.forEach((c, i) => (i ? ctx.lineTo(c.x, c.y) : ctx.moveTo(c.x, c.y)));
@@ -922,7 +950,7 @@ export class CanvasEngine {
       ctx.stroke();
       ctx.setLineDash([]);
     }
-    if (this.it.kind === 'move' || this.it.kind === 'marquee') return;
+    if (locked || this.it.kind === 'move' || this.it.kind === 'marquee') return;
 
     const coarse = matchMedia('(pointer: coarse)').matches;
     // resize handles

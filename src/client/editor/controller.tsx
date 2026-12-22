@@ -2,6 +2,7 @@
 // event details, text editing). Keeps Sidebar/Toolbar components simple.
 import type { ResourceDef } from '../../shared/types';
 import { itemPieces, polyAABB } from '../../shared/geometry';
+import type { RowLayout } from '../../shared/rows';
 import { api } from '../api';
 import { alertDialog, confirmDialog, promptDialog, toast } from '../ui/dialogs';
 import type { CanvasEngine } from './engine';
@@ -11,6 +12,7 @@ import { uid, type EditorStore } from './store';
 export interface ControllerHooks {
   editEvent: () => void;
   editText: (id: string) => void;
+  makeRows: () => void;
   setImage: (img: HTMLImageElement | null) => void;
 }
 
@@ -22,6 +24,18 @@ export class EditorController {
 
   editEvent() { this.hooks.editEvent(); }
   editText(id: string) { this.hooks.editText(id); }
+  makeRows() { this.hooks.makeRows(); }
+
+  /** Returns false (after explaining why) if the rows couldn't be placed. */
+  placeRows(resourceId: string, layout: RowLayout): boolean {
+    const s = this.store;
+    const v = s.viewport;
+    // zoomed in too far to see the whole block: show the whole room first
+    if (layout.w * s.ppf > v.maxX - v.minX || layout.h * s.ppf > v.maxY - v.minY) this.engine?.fit();
+    if (!s.addRows(resourceId, layout)) return false;
+    toast('Added as one group. Drag it into place, or Ungroup to move single pieces.', 'success', 5000);
+    return true;
+  }
 
   private async reloadRoom() {
     const room = await api.room(this.store.room.locationId);
