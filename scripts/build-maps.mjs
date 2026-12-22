@@ -18,6 +18,7 @@ const settings = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
 
 const DISPLAY_MAX = 6000; // px on the long side
 const THUMB_MAX = 640;
+const THUMB_REV = 2; // raise this if browsers may have saved a wrong picture
 
 // Room code, so thumbnails can show the tables that are always there (see builtins.ts)
 const bundle = await build({
@@ -83,7 +84,7 @@ for (const file of files) {
       .toFile(thumbOut);
   }
   const v = (p) => crypto.createHash('md5').update(fs.readFileSync(p)).digest('hex').slice(0, 10);
-  manifest[file] = { w: meta.width, h: meta.height, display: `/maps/${display}?v=${v(displayOut)}`, thumb: `/maps/${thumb}?v=${v(thumbOut)}` };
+  manifest[file] = { w: meta.width, h: meta.height, display: `/maps/${display}?v=${v(displayOut)}`, thumb: `/maps/${thumb}?v=${v(thumbOut)}-${THUMB_REV}` };
   console.log(`map ${file}: ${meta.width}x${meta.height}`);
 }
 

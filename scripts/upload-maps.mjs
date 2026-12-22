@@ -25,7 +25,13 @@ const queue = files
 const total = queue.length;
 async function worker() {
   for (let x = queue.shift(); x; x = queue.shift()) {
-    await run('npx', ['wrangler', 'r2', 'object', 'put', `${BUCKET}/static-maps/${x.f}`, '--file', x.p, '--content-type', 'image/webp', local ? '--local' : '--remote'], { cwd: root });
+    const put = () => run('npx', ['wrangler', 'r2', 'object', 'put', `${BUCKET}/static-maps/${x.f}`, '--file', x.p, '--content-type', 'image/webp', local ? '--local' : '--remote'], { cwd: root });
+    for (let tries = 1; ; tries++) {
+      try { await put(); break; } catch (e) {
+        if (tries === 6 || !/429|Too Many/.test(String(e.stderr))) throw e;
+        await new Promise((r) => setTimeout(r, tries * 5000)); // asked to slow down
+      }
+    }
     state[x.f] = x.hash;
     fs.writeFileSync(stateFile, JSON.stringify(state, null, 2));
     sent++;
@@ -33,5 +39,5 @@ async function worker() {
   }
 }
 // The local store is a single SQLite file, so write to it one at a time.
-await Promise.all(Array.from({ length: local ? 1 : 4 }, worker));
+await Promise.all(Array.from({ length: local ? 1 : 2 }, worker));
 console.log(`${sent} map file(s) uploaded, ${files.length - sent} unchanged.`);
