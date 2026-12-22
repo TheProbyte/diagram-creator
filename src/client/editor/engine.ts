@@ -5,7 +5,7 @@
 import type { DiagramItem, RestrictedZone, ShapeItem, TextItem } from '../../shared/types';
 import { aabbOverlap, distToSegment, lineEndpoints, pointInPoly, polyAABB, rectPoly, rotatePt, unionAABB, type AABB, type Poly } from '../../shared/geometry';
 import { drawItem, FONT } from './render';
-import { snapMove, type Guide, type Measure, type SnapMemo } from './snapping';
+import { fmtFeet, snapMove, type Guide, type Measure, type SnapMemo } from './snapping';
 import { norm, uid, type EditorStore, type Frame } from './store';
 
 type Dir = 'n' | 's' | 'e' | 'w' | 'ne' | 'nw' | 'se' | 'sw';
@@ -28,6 +28,7 @@ type Interaction =
   | { kind: 'crop'; dir: Dir; crop0: { x: number; y: number; w: number; h: number } }
   | { kind: 'zoneMove'; zoneId: string; startW: { x: number; y: number }; zone0: RestrictedZone }
   | { kind: 'zoneResize'; zoneId: string; dir: Dir; zone0: RestrictedZone }
+  | { kind: 'tape'; fixed: { x: number; y: number }; last: { x: number; y: number } }
   | { kind: 'pinch' };
 
 const DIRS: [Dir, number, number][] = [['nw', -1, -1], ['n', 0, -1], ['ne', 1, -1], ['e', 1, 0], ['se', 1, 1], ['s', 0, 1], ['sw', -1, 1], ['w', -1, 0]];
@@ -62,6 +63,8 @@ export class CanvasEngine {
   private hoverId: string | null = null;
   private pointers = new Map<number, { x: number; y: number; type: string }>();
   private pinch: { d: number; cx: number; cy: number; scale: number; ox: number; oy: number } | null = null;
+  /** Measuring tape ends, in map px. Only on screen: never saved or printed. */
+  tape: { a: { x: number; y: number }; b: { x: number; y: number } } | null = null;
   private spaceDown = false;
   private ctrlDown = false;
   private polyCache = new WeakMap<DiagramItem, Poly[]>();
@@ -338,6 +341,16 @@ export class CanvasEngine {
       return;
     }
 
+    if (s.tool === 'measure') {
+      // grab an end to adjust it, or start a new measurement
+      const near = (e: { x: number; y: number }) => { const q = this.toScreen(e.x, e.y); return Math.hypot(q.x - p.x, q.y - p.y) < (touch ? 24 : 11); };
+      const t = this.tape;
+      const fixed = t && near(t.b) ? t.a : t && near(t.a) ? t.b : this.toWorld(p.x, p.y);
+      this.it = { kind: 'tape', fixed, last: p };
+      this.doTape(p, e.shiftKey);
+      return;
+    }
+
     // ---- handles on the current selection
     const h = this.hitHandle(p.x, p.y, touch);
     if (h && s.selection.length) {
@@ -445,6 +458,7 @@ export class CanvasEngine {
         s.requestDraw();
         break;
       }
+      case 'tape': this.doTape(p, e.shiftKey); break;
       case 'move': this.doMove(p, e); break;
       case 'rotate': this.doRotate(p, e); break;
       case 'resize': this.doResize(p, e); break;
@@ -501,6 +515,9 @@ export class CanvasEngine {
       }
       case 'marquee':
         s.emit();
+        break;
+      case 'tape':
+        if (this.tape && Math.hypot(this.tape.a.x - this.tape.b.x, this.tape.a.y - this.tape.b.y) * this.scale < 4) this.tape = null; // just a click
         break;
       case 'move':
       case 'rotate':
@@ -587,6 +604,53 @@ export class CanvasEngine {
     if (it.frame) s.frame = { ...it.frame, cx: it.frame.cx + dx, cy: it.frame.cy + dy };
     this.liveConflicts();
     this.schedule();
+  }
+
+  private doTape(p: { x: number; y: number }, straight: boolean) {
+    const it = this.it as Extract<Interaction, { kind: 'tape' }>;
+    it.last = p;
+    const a = it.fixed;
+    let b = this.toWorld(p.x, p.y);
+    if (straight) {
+      // Shift: perfectly level, upright or diagonal
+      const step = Math.PI / 4, ang = Math.round(Math.atan2(b.y - a.y, b.x - a.x) / step) * step;
+      const len = (b.x - a.x) * Math.cos(ang) + (b.y - a.y) * Math.sin(ang);
+      b = { x: a.x + Math.cos(ang) * len, y: a.y + Math.sin(ang) * len };
+    }
+    this.tape = { a, b };
+    this.schedule();
+  }
+
+  private drawTape(ctx: CanvasRenderingContext2D) {
+    if (this.store.tool !== 'measure' || this.store.mode !== 'normal') { this.tape = null; return; }
+    if (!this.tape) return;
+    const a = this.toScreen(this.tape.a.x, this.tape.a.y), b = this.toScreen(this.tape.b.x, this.tape.b.y);
+    const color = '#d6336c';
+    ctx.lineCap = 'round';
+    for (const [w, c] of [[6, 'rgba(255,255,255,0.9)'], [2.5, color]] as [number, string][]) {
+      ctx.strokeStyle = c;
+      ctx.lineWidth = w;
+      ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+    }
+    ctx.lineCap = 'butt';
+    for (const e of [a, b]) {
+      ctx.fillStyle = '#fff';
+      ctx.beginPath(); ctx.arc(e.x, e.y, 6, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    }
+    const text = fmtFeet(Math.hypot(this.tape.a.x - this.tape.b.x, this.tape.a.y - this.tape.b.y) / this.store.ppf);
+    ctx.font = `700 16px ${FONT}`;
+    const w = ctx.measureText(text).width + 20, h = 30;
+    // sit on the middle of the tape, or beside it when the tape is too short to show behind the label
+    const short = Math.hypot(a.x - b.x, a.y - b.y) < w + 30;
+    const x = Math.min(this.vw - w / 2 - 6, Math.max(w / 2 + 6, (a.x + b.x) / 2));
+    const y = Math.min(this.vh - h / 2 - 6, Math.max(h / 2 + 6, short ? Math.min(a.y, b.y) - 28 : (a.y + b.y) / 2));
+    ctx.fillStyle = color;
+    roundRect(ctx, x - w / 2, y - h / 2, w, h, 8);
+    ctx.fill();
+    ctx.fillStyle = '#fff';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(text, x, y + 1);
   }
 
   private doRotate(p: { x: number; y: number }, e: PointerEvent) {
@@ -720,6 +784,7 @@ export class CanvasEngine {
     this.ctrlDown = e.ctrlKey || e.metaKey;
     // pressing or releasing Shift mid-drag straightens or frees the move right away
     if (e.key === 'Shift' && this.it.kind === 'move' && this.it.last) this.doMove(this.it.last, e);
+    if (e.key === 'Shift' && this.it.kind === 'tape') this.doTape(this.it.last, down);
     if (e.key === 'Alt' && this.it.kind !== 'none') e.preventDefault(); // keep Alt+drag from opening the browser menu
     if (e.code === 'Space') {
       const t = e.target as HTMLElement;
@@ -739,7 +804,8 @@ export class CanvasEngine {
       else if (h && (h.kind === 'crop' || h.kind === 'zone')) cursor = CURSORS[h.dir];
       else if (this.hitZone(sx, sy)) cursor = 'move';
       else cursor = 'grab';
-    } else if (h) {
+    } else if (this.store.tool === 'measure') cursor = 'crosshair';
+    else if (h) {
       cursor = h.kind === 'rotate' ? 'grab' : h.kind === 'resize' ? rotatedCursor(h.dir, this.store.frame?.angle ?? 0) : 'crosshair';
     } else {
       hover = this.hitItem(sx, sy);
@@ -751,7 +817,7 @@ export class CanvasEngine {
 
   private updateCursor() {
     const it = this.it;
-    this.canvas.style.cursor = it.kind === 'pan' ? 'grabbing' : this.spaceDown || this.store.tool === 'pan' ? 'grab' : 'default';
+    this.canvas.style.cursor = it.kind === 'pan' ? 'grabbing' : this.spaceDown || this.store.tool === 'pan' ? 'grab' : this.store.tool === 'measure' ? 'crosshair' : 'default';
   }
 
   // ------------------------------------------------------------------ drawing
@@ -801,6 +867,7 @@ export class CanvasEngine {
       ctx.setLineDash([]);
     }
     this.drawRotLabel(ctx);
+    this.drawTape(ctx);
     this.overlayListener?.(this.selectionBox());
   }
 

@@ -1,12 +1,20 @@
 // Layout math for "Make rows" (rows of chairs, tables or ready-made sets). All in feet.
+// The front (stage) is up. Side sections can be turned to face it.
+import { rectPoly, rotatePt } from './geometry';
 
 export type Aisles = 0 | 1 | 2;
+export interface RowSplit { left: number; middle: number; right: number }
 
 export interface RowOptions {
   rows: number;
-  perRow: number;
-  aisles: Aisles; // 0 none, 1 down the center, 2 splits each row in three
+  split: RowSplit; // pieces per row in each section; aisles go between the non-empty ones
+  /** Pieces left out of the back row, for totals that don't divide evenly. */
+  short?: number;
   aisleWidth: number;
+  /** Degrees the side sections turn toward the front. 0 = straight rows. */
+  angle?: number;
+  /** Angled rows only. true: row ends line up straight toward the front. false: whole section turns, so the aisle slants. */
+  straightAisle?: boolean;
   itemW: number;
   itemH: number;
   gapX: number; // between neighbors in a row
@@ -16,44 +24,74 @@ export interface RowOptions {
 export interface RowLayout {
   w: number;
   h: number;
-  /** Piece centers, relative to the middle of the block. */
-  spots: { x: number; y: number }[];
+  /** Piece centers relative to the middle of the block, and how far each piece is turned. */
+  spots: { x: number; y: number; rotation: number }[];
 }
 
-/** How many pieces sit in each section of a row, left to right. Always symmetric when it can be. */
-export function rowSections(perRow: number, aisles: Aisles): number[] {
-  if (aisles === 1) return [Math.ceil(perRow / 2), Math.floor(perRow / 2)].filter((n) => n > 0);
-  if (aisles === 2) {
-    const side = Math.max(1, Math.round(perRow / 3));
-    return [side, perRow - side * 2, side].filter((n) => n > 0);
+/** Split a row evenly around its aisles, the same on both sides when it can be. */
+export function splitRow(perRow: number, aisles: Aisles): RowSplit {
+  if (aisles === 1 && perRow > 1) return { left: Math.ceil(perRow / 2), middle: 0, right: Math.floor(perRow / 2) };
+  if (aisles === 2 && perRow > 2) {
+    const side = Math.round(perRow / 3);
+    return { left: side, middle: perRow - side * 2, right: side };
   }
-  return [perRow];
+  return { left: 0, middle: perRow, right: 0 };
 }
+
+export const rowSize = (s: RowSplit) => s.left + s.middle + s.right;
+
+interface Spot { x: number; y: number; rotation: number; row: number; fromCenter: number }
 
 export function rowLayout(o: RowOptions): RowLayout {
-  const sections = perRowSections(o);
-  const w = o.perRow * o.itemW + sections.reduce((n, s) => n + (s - 1) * o.gapX, 0) + (sections.length - 1) * o.aisleWidth;
-  const h = o.rows * o.itemH + (o.rows - 1) * o.gapY;
-  const xs: number[] = [];
-  let x = -w / 2;
-  sections.forEach((count, i) => {
-    if (i) x += o.aisleWidth;
-    for (let k = 0; k < count; k++) {
-      if (k) x += o.gapX;
-      xs.push(x + o.itemW / 2);
-      x += o.itemW;
-    }
-  });
-  const spots: RowLayout['spots'] = [];
-  for (let r = 0; r < o.rows; r++) {
-    const y = -h / 2 + o.itemH / 2 + r * (o.itemH + o.gapY);
-    for (const px of xs) spots.push({ x: px, y });
+  const pitchX = o.itemW + o.gapX, pitchY = o.itemH + o.gapY;
+  const { left, middle, right } = o.split;
+  const out: Spot[] = [];
+
+  for (let r = 0; r < o.rows; r++) for (let i = 0; i < middle; i++) {
+    const x = (i - (middle - 1) / 2) * pitchX;
+    out.push({ x, y: r * pitchY, rotation: 0, row: r, fromCenter: Math.abs(x) });
   }
-  return { w, h, spots };
+  const edge = middle ? (middle * o.itemW + (middle - 1) * o.gapX) / 2 + o.aisleWidth : o.aisleWidth / 2;
+
+  const side = (count: number, dir: -1 | 1) => {
+    if (!count) return;
+    const deg = -dir * (o.angle ?? 0);
+    const cos = Math.cos((deg * Math.PI) / 180);
+    const spots: Spot[] = [];
+    for (let r = 0; r < o.rows; r++) {
+      // Straight aisle: each angled row drops straight back, just far enough to keep the same gap between rows.
+      const back = o.straightAisle ? { x: 0, y: (r * pitchY) / cos } : rotatePt(0, r * pitchY, deg);
+      for (let i = 0; i < count; i++) {
+        const along = rotatePt(dir * i * pitchX, 0, deg); // i = 0 sits on the aisle
+        spots.push({ x: along.x + back.x, y: along.y + back.y, rotation: deg, row: r, fromCenter: edge + i * pitchX });
+      }
+    }
+    // slide the section out so its closest corner is exactly one aisle away
+    const b = bounds(spots, o);
+    const dx = dir === 1 ? edge - b.minX : -edge - b.maxX;
+    for (const s of spots) out.push({ ...s, x: s.x + dx });
+  };
+  side(left, -1);
+  side(right, 1);
+
+  // a partly filled back row keeps the pieces nearest the center
+  let spots = out;
+  if (o.short) {
+    const back = out.filter((s) => s.row === o.rows - 1).sort((a, b) => b.fromCenter - a.fromCenter);
+    const drop = new Set(back.slice(0, Math.min(o.short, back.length)));
+    spots = out.filter((s) => !drop.has(s));
+  }
+  if (!spots.length) return { w: 0, h: 0, spots: [] };
+  const b = bounds(spots, o);
+  const cx = (b.minX + b.maxX) / 2, cy = (b.minY + b.maxY) / 2;
+  return { w: b.maxX - b.minX, h: b.maxY - b.minY, spots: spots.map((s) => ({ x: s.x - cx, y: s.y - cy, rotation: s.rotation })) };
 }
 
-function perRowSections(o: RowOptions): number[] {
-  const s = rowSections(o.perRow, o.aisles);
-  // too few pieces to split (e.g. 1 per row): no aisle
-  return s.reduce((a, b) => a + b, 0) === o.perRow ? s : [o.perRow];
+function bounds(spots: Spot[], o: RowOptions) {
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (const s of spots) for (const p of rectPoly(s.x, s.y, o.itemW, o.itemH, s.rotation)) {
+    minX = Math.min(minX, p.x); maxX = Math.max(maxX, p.x);
+    minY = Math.min(minY, p.y); maxY = Math.max(maxY, p.y);
+  }
+  return { minX, minY, maxX, maxY };
 }

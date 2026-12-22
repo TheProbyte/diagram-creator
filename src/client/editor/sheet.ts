@@ -1,6 +1,6 @@
 // Builds the standardized facilities setup sheet (PNG) and dashboard thumbnails.
 import type { DiagramItem, EventInfo, MapConfig } from '../../shared/types';
-import { countUsage, type ResourceLookup } from '../../shared/geometry';
+import { countSeats, countUsage, type ResourceLookup } from '../../shared/geometry';
 import { ROOMS_BY_ID } from '../../shared/locations';
 import { drawItem, FONT } from './render';
 
@@ -68,7 +68,7 @@ export function resourceSummary(items: DiagramItem[], lookup: ResourceLookup) {
     if (d?.parts?.length) combos.set(d.name, (combos.get(d.name) ?? 0) + 1);
   }
   const notes = [...combos.entries()].map(([name, n]) => `Includes ${n} × ${name}`);
-  return { lines, notes, total: [...used.values()].reduce((a, b) => a + b, 0) };
+  return { lines, notes, seats: countSeats(items, lookup), total: [...used.values()].reduce((a, b) => a + b, 0) };
 }
 
 export function formatDate(d: string) {
@@ -185,17 +185,22 @@ export function renderSheet(s: SheetInput): HTMLCanvasElement {
   y += mapH + u * 3;
 
   // ---- bottom: resources + notes
-  const drawList = (title: string, lines: string[], x: number) => {
+  const drawList = (title: string, lines: string[], x: number, extra = '') => {
     ctx.fillStyle = '#1d1d1b';
     ctx.font = `800 ${u * 1.9}px ${FONT}`;
     ctx.fillText(title, x, y + u * 2);
+    if (extra) {
+      const at = x + ctx.measureText(title + '  ').width;
+      ctx.fillStyle = '#2f6b55';
+      ctx.fillText(extra, at, y + u * 2);
+    }
     ctx.font = `500 ${u * 1.45}px ${FONT}`;
     lines.forEach((ln, i) => {
       ctx.fillStyle = ln.startsWith('   ') ? '#7a776d' : '#2b2a26';
       ctx.fillText(ln, x, y + u * 4.6 + i * lineH);
     });
   };
-  drawList('Resources Needed', resLines, M);
+  drawList('Resources Needed', resLines, M, summary.seats ? `·  Seats: ${summary.seats}` : '');
   drawList('Additional Notes', noteLines, M + colW + M);
   y += bottomH;
 

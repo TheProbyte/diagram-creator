@@ -215,6 +215,18 @@ export function countUsage(items: DiagramItem[], lookup: ResourceLookup): Map<st
   return used;
 }
 
+export const isChair = (r: ResourceDef) => !r.parts?.length && /chair|stool/i.test(r.name);
+
+/** Every chair on the diagram, of any kind, including the ones in ready-made sets. */
+export function countSeats(items: DiagramItem[], lookup: ResourceLookup): number {
+  let n = 0;
+  for (const [id, used] of countUsage(items, lookup)) {
+    const d = lookup(id);
+    if (d && isChair(d)) n += used;
+  }
+  return n;
+}
+
 /** What placing one of `resourceId` consumes from inventory. */
 export function resourceCost(resourceId: string, lookup: ResourceLookup): Map<string, number> {
   const def = lookup(resourceId);

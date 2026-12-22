@@ -1,6 +1,7 @@
 // Editor state. Plain TypeScript (no framework) so the canvas can read and
 // update it during drags without re-rendering React. React panels subscribe
 // to `rev`, which only changes on committed edits — never per mouse move.
+import { emptyEvent } from '../../shared/types';
 import type { DiagramDoc, DiagramItem, EventInfo, MapConfig, ResourceDef, RoomData, ShapeItem, TextItem } from '../../shared/types';
 import {
   aabbOverlap, checkInventory, countUsage, findConflicts, itemLocalSize, itemPolys, polyAABB, rectPoly, rotatePt, unionAABB,
@@ -9,7 +10,7 @@ import {
 import type { RowLayout } from '../../shared/rows';
 import { measureText } from './render';
 
-export type Tool = 'select' | 'pan';
+export type Tool = 'select' | 'pan' | 'measure';
 export type Mode = 'normal' | 'resourceEdit' | 'mapEdit';
 export type SaveState = 'saved' | 'saving' | 'dirty' | 'error' | 'offline' | 'conflict';
 
@@ -75,7 +76,7 @@ export class EditorStore {
   constructor(init: { id: string; name: string; event: EventInfo; doc: DiagramDoc; version: number; room: RoomData }) {
     this.diagramId = init.id;
     this.name = init.name;
-    this.event = init.event;
+    this.event = { ...emptyEvent(), ...init.event };
     this.version = init.version;
     this.room = init.room;
     this.snapshots = init.doc.resourceSnapshots ?? {};
@@ -217,6 +218,7 @@ export class EditorStore {
     const next = this.expandGroups(ids);
     if (next.length === this.selection.length && next.every((id, i) => id === this.selection[i])) return;
     if (this.mode === 'resourceEdit') return; // locked while editing a resource
+    if (next.length && this.tool === 'measure') this.tool = 'select'; // picked something up: done measuring
     this.selection = next;
     this.frame = this.computeFrame();
     this.emit();
@@ -244,6 +246,12 @@ export class EditorStore {
     if (items.length < 2) return false;
     const g = items[0].groupId;
     return !!g && items.every((i) => i.groupId === g);
+  }
+
+  setTool(tool: Tool) {
+    if (tool === 'measure') this.select([]);
+    this.tool = tool;
+    this.emit();
   }
 
   // ---------------------------------------------------------------- locking
@@ -356,7 +364,7 @@ export class EditorStore {
     const ppf = this.ppf, w = layout.w * ppf, h = layout.h * ppf;
     const c = this.findRoomFor(w, h);
     const groupId = layout.spots.length > 1 ? uid() : undefined;
-    const fresh: DiagramItem[] = layout.spots.map((s) => ({ id: uid(), type: 'resource', resourceId, x: c.x + s.x * ppf, y: c.y + s.y * ppf, rotation: 0, groupId }));
+    const fresh: DiagramItem[] = layout.spots.map((s) => ({ id: uid(), type: 'resource', resourceId, x: c.x + s.x * ppf, y: c.y + s.y * ppf, rotation: norm(s.rotation), groupId }));
     this.commit([...this.items, ...fresh]);
     this.selection = fresh.map((i) => i.id);
     this.frame = this.computeFrame();

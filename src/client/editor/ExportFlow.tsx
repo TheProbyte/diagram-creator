@@ -117,9 +117,19 @@ export function ExportFlow({ store, image, onClose }: { store: EditorStore; imag
     setStep('rendering');
     await document.fonts?.ready;
     await new Promise((r) => setTimeout(r, 30));
-    const canvas = renderSheet({ items: store.items, lookup: store.lookup, ppf: store.ppf, map: store.map, image, locationId: store.room.locationId, event: ev, diagramName: store.name });
+    const failed = () => {
+      setStep('details');
+      void alertDialog({ title: "Couldn't create the sheet", message: 'Something went wrong while making the picture. Your diagram is safe. Please try again.' });
+    };
+    let canvas: HTMLCanvasElement;
+    try {
+      canvas = renderSheet({ items: store.items, lookup: store.lookup, ppf: store.ppf, map: store.map, image, locationId: store.room.locationId, event: ev, diagramName: store.name });
+    } catch (e) {
+      console.error(e);
+      return failed();
+    }
     canvas.toBlob((b) => {
-      if (!b) return;
+      if (!b) return failed();
       blobRef.current = b;
       setUrl(URL.createObjectURL(b));
       setStep('preview');

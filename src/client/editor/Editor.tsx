@@ -209,6 +209,7 @@ function EditorView({ diagram, room, image: initialImage, user }: { diagram: Dia
         handled();
         setMenu(null);
         if (s.mode === 'resourceEdit') ctl.exitResourceEdit();
+        else if (s.tool === 'measure') s.setTool('select');
         else s.select([]);
         return;
       }
@@ -219,6 +220,7 @@ function EditorView({ diagram, room, image: initialImage, user }: { diagram: Dia
       if (mod && k.toLowerCase() === 'd') { handled(); s.duplicate(); return; }
       if (mod && k.toLowerCase() === 'g') { handled(); s.toggleGroup(); return; }
       if (mod && k.toLowerCase() === 'a') { handled(); s.select(s.items.filter((i) => !i.locked).map((i) => i.id)); return; }
+      if (!mod && k.toLowerCase() === 'm') { handled(); s.setTool(s.tool === 'measure' ? 'select' : 'measure'); return; }
       if (!s.selection.length) return;
       if (k === 'Delete' || k === 'Backspace') { handled(); s.deleteSelection(); return; }
       if (k.startsWith('Arrow')) {
@@ -276,6 +278,7 @@ function EditorView({ diagram, room, image: initialImage, user }: { diagram: Dia
     { label: 'Zoom in', icon: 'zoomIn', onSelect: () => eng?.zoomAt(1.25) },
     { label: 'Zoom out', icon: 'zoomOut', onSelect: () => eng?.zoomAt(0.8) },
     { label: 'Fit to screen', icon: 'fit', onSelect: () => eng?.fit() },
+    { label: 'Measure a distance', icon: 'measure', onSelect: () => s.setTool('measure') },
     { label: s.snapEnabled ? 'Turn snapping off' : 'Turn snapping on', icon: 'magnet', onSelect: () => { s.snapEnabled = !s.snapEnabled; s.emit(); } },
     'divider',
     { label: 'Event details', icon: 'calendar', onSelect: () => setEventOpen(true) },
@@ -291,8 +294,9 @@ function EditorView({ diagram, room, image: initialImage, user }: { diagram: Dia
         </div>
         <div className="tb-group tb-center">
           {!mapEdit && <>
-            <ToolBtn icon="pointer" text="Select" label="Select and move items" active={s.tool === 'select'} onClick={() => { s.tool = 'select'; s.emit(); }} />
-            <ToolBtn icon="hand" text="Move map" label="Drag the map around (or hold Space)" active={s.tool === 'pan'} onClick={() => { s.tool = 'pan'; s.emit(); }} />
+            <ToolBtn icon="pointer" text="Select" label="Select and move items" active={s.tool === 'select'} onClick={() => s.setTool('select')} />
+            <ToolBtn icon="hand" text="Move map" label="Drag the map around (or hold Space)" active={s.tool === 'pan'} onClick={() => s.setTool('pan')} />
+            <ToolBtn className="hide-md" icon="measure" text="Measure" label="Measuring tape: drag between two points (M)" active={s.tool === 'measure'} onClick={() => s.setTool(s.tool === 'measure' ? 'select' : 'measure')} />
             <span className="tb-sep" />
             <ToolBtn icon="undo" text="Undo" label={`Undo (${MOD}Z)`} disabled={!s.canUndo || !normal} onClick={() => s.undo()} />
             <ToolBtn icon="redo" text="Redo" label={`Redo (${MOD}Shift+Z)`} disabled={!s.canRedo || !normal} onClick={() => s.redo()} />
@@ -330,6 +334,7 @@ function EditorView({ diagram, room, image: initialImage, user }: { diagram: Dia
             </div>
           )}
           {editingText && <TextEditOverlay store={s} engine={eng} id={editingText} onDone={() => setEditingText(null)} />}
+          {normal && s.tool === 'measure' && <div className="mode-banner">Drag between two points to measure · <button className="link" onClick={() => s.setTool('select')}>Done</button></div>}
           {s.mode === 'resourceEdit' && <div className="mode-banner">Editing resource for this room · <button className="link" onClick={() => ctl.exitResourceEdit()}>Exit</button></div>}
           <FloatingToolbar store={s} engine={engineReady} hidden={!!editingText} mod={MOD}
             onMore={(x, y) => setMenu({ x, y, onItem: true })} onArrange={(x, y) => setArrange({ x, y })} />
@@ -371,14 +376,15 @@ function ToolBtn({ icon, text, label, onClick, active, disabled, className = '' 
 }
 
 function UsageSummary({ store }: { store: EditorStore }) {
-  const parts = resourceSummary(store.items, store.lookup).lines;
+  const { lines: parts, seats } = resourceSummary(store.items, store.lookup);
   const conflicts = store.conflicts.size;
-  return (
+  return (<>
+    {seats > 0 && <b className="bb-seats" title="All chairs on this diagram, of every kind">Seats: {seats}</b>}
     <span className="bb-usage" title={parts.join(', ')}>
       {conflicts > 0 && <span className="bb-warn"><Icon name="alert" size={14} /> {conflicts} item{conflicts === 1 ? '' : 's'} overlapping</span>}
       {parts.length ? parts.join(' · ') : 'No furniture placed yet'}
     </span>
-  );
+  </>);
 }
 
 function SaveStatus({ state, onRetry }: { state: EditorStore['saveState']; onRetry: () => void }) {

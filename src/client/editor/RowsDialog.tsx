@@ -1,17 +1,21 @@
 // "Make rows": rows of chairs, tables or ready-made sets, placed as one block.
 import { useMemo, useState } from 'react';
 import type { ResourceDef } from '../../shared/types';
-import { rowLayout, type Aisles } from '../../shared/rows';
+import { isChair } from '../../shared/geometry';
+import { rowLayout, rowSize, splitRow, type Aisles, type RowLayout, type RowSplit } from '../../shared/rows';
 import { Icon } from '../ui/Icon';
 import { Modal } from '../ui/dialogs';
+import { resourcePreview } from './render';
 import { fmtFeet } from './snapping';
 import type { EditorStore } from './store';
-import type { RowLayout } from '../../shared/rows';
 
 const MAX_PIECES = 600;
-const isChair = (r: ResourceDef) => !r.parts?.length && /chair/i.test(r.name);
+type Sides = 'straight' | 'angled' | 'aligned';
+
 /** Clear space between pieces, in feet: chairs sit close together, tables need room to walk. */
-const defaultGaps = (r?: ResourceDef) => (r && isChair(r) ? { x: 0.25, y: 1.5 } : { x: 3, y: 3 });
+const defaultsFor = (r?: ResourceDef) => (r && isChair(r)
+  ? { rows: 6, perRow: 10, aisles: 1 as Aisles, gap: { x: 0.25, y: 1.5 } }
+  : { rows: 3, perRow: 3, aisles: 0 as Aisles, gap: { x: 3, y: 3 } });
 
 export function RowsDialog({ store, onPlace, onClose }: { store: EditorStore; onPlace: (resourceId: string, layout: RowLayout) => void; onClose: () => void }) {
   const list = useMemo(() => {
@@ -21,79 +25,155 @@ export function RowsDialog({ store, onPlace, onClose }: { store: EditorStore; on
   }, [store.room.resources]);
   const [id, setId] = useState(list[0]?.id ?? '');
   const def = list.find((r) => r.id === id);
-  const [rows, setRows] = useState(def && isChair(def) ? 6 : 3);
-  const [perRow, setPerRow] = useState(def && isChair(def) ? 10 : 3);
-  const [aisles, setAisles] = useState<Aisles>(def && isChair(def) ? 1 : 0);
+  const start = defaultsFor(def);
+  const [rows, setRowsRaw] = useState(start.rows);
+  const [aisles, setAislesRaw] = useState<Aisles>(start.aisles);
+  const [split, setSplitRaw] = useState<RowSplit>(splitRow(start.perRow, start.aisles));
+  const [short, setShort] = useState(0); // pieces missing from the back row
+  const [sides, setSides] = useState<Sides>('straight');
+  const [angle, setAngle] = useState(45);
   const [aisleWidth, setAisleWidth] = useState(4);
-  const [gap, setGap] = useState(defaultGaps(def));
+  const [gap, setGap] = useState(start.gap);
+  const [spacing, setSpacing] = useState(false);
 
+  if (!def) return <Modal title="Make rows" onClose={onClose}><p className="dialog-message">This room has no furniture yet.</p></Modal>;
+
+  const chair = isChair(def);
+  const perRow = rowSize(split);
+  const total = rows * perRow - short;
+
+  // Rows, row size and total always agree: changing the shape gives full rows again,
+  // changing the total adds rows and leaves the back one part full if needed.
+  const setRows = (n: number) => { setRowsRaw(n); setShort(0); };
+  const setSplit = (s: RowSplit) => { setSplitRaw(s); setShort(0); };
+  const setTotal = (t: number) => { const r = Math.ceil(t / perRow); setRowsRaw(r); setShort(r * perRow - t); };
+  const setAisles = (a: Aisles) => { setAislesRaw(a); setSplit(splitRow(Math.max(a + 1, perRow), a)); };
   const pick = (next: string) => {
     const r = list.find((x) => x.id === next);
-    if (r && def && isChair(r) !== isChair(def)) {
-      setGap(defaultGaps(r));
-      setRows(isChair(r) ? 6 : 3);
-      setPerRow(isChair(r) ? 10 : 3);
-      setAisles(isChair(r) ? 1 : 0);
+    if (r && isChair(r) !== chair) {
+      const d = defaultsFor(r);
+      setRows(d.rows); setAislesRaw(d.aisles); setSplit(splitRow(d.perRow, d.aisles)); setGap(d.gap);
     }
     setId(next);
   };
 
-  if (!def) return <Modal title="Make rows" onClose={onClose}><p className="dialog-message">This room has no furniture yet.</p></Modal>;
-
-  const total = rows * perRow;
-  const layout = rowLayout({ rows, perRow, aisles, aisleWidth, itemW: def.width, itemH: def.height, gapX: gap.x, gapY: gap.y });
+  const layout = rowLayout({
+    rows, split, short, aisleWidth, angle: aisles && sides !== 'straight' ? angle : 0, straightAisle: sides === 'aligned',
+    itemW: def.width, itemH: def.height, gapX: gap.x, gapY: gap.y,
+  });
   const b = store.bounds;
   const tooBig = !!store.map.imgW && (layout.w * store.ppf > b.maxX - b.minX || layout.h * store.ppf > b.maxY - b.minY);
   const tooMany = total > MAX_PIECES;
-  const chair = isChair(def);
   return (
-    <Modal title="Make rows" onClose={onClose} width={560}
+    <Modal title="Make rows" onClose={onClose} width={900} className="rows-modal"
       footer={<>
         <button className="btn" onClick={onClose}>Cancel</button>
         <button className="btn btn-primary" disabled={tooMany} onClick={() => onPlace(def.id, layout)}><Icon name="plus" size={18} /> Add {total} to the room</button>
       </>}>
-      <label className="field">
-        <span className="field-label">What to place</span>
-        <select className="input" value={id} onChange={(e) => pick(e.target.value)}>
-          {list.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
-        </select>
-      </label>
-      <div className="rows-grid">
-        <Stepper label="Rows" value={rows} min={1} max={60} onChange={setRows} />
-        <Stepper label={chair ? 'Chairs in each row' : 'In each row'} value={perRow} min={1} max={60} onChange={setPerRow} />
-      </div>
-      <div className="field">
-        <span className="field-label">Walking aisle</span>
-        <div className="segmented" role="radiogroup" aria-label="Walking aisle">
-          {([[0, 'None'], [1, 'Center'], [2, 'Two aisles']] as [Aisles, string][]).map(([v, label]) => (
-            <button key={v} role="radio" aria-checked={aisles === v} className={aisles === v ? 'on' : ''} onClick={() => setAisles(v)}>{label}</button>
-          ))}
+      <div className="rows-cols">
+        <div className="rows-side">
+          <div className="rows-preview">
+            <span className="rows-front">Front</span>
+            {!tooMany && <RowsPicture def={def} store={store} layout={layout} />}
+          </div>
+          <p className={`rows-total ${tooBig || tooMany ? 'error-text' : 'muted'}`}>
+            {tooMany ? `That's ${total}. Please keep it to ${MAX_PIECES} or fewer at a time.`
+              : <>Takes up {fmtFeet(layout.w)} × {fmtFeet(layout.h)}{tooBig && '. That is bigger than this room.'}</>}
+          </p>
+        </div>
+
+        <div className="rows-controls">
+          <label className="field">
+            <span className="field-label">What to place</span>
+            <select className="input" value={id} onChange={(e) => pick(e.target.value)}>
+              {list.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
+            </select>
+          </label>
+          <div className="rows-grid three">
+            <Stepper label="Rows" value={rows} min={1} max={60} onChange={setRows} />
+            <Stepper label="In each row" value={perRow} min={aisles + 1} max={60} onChange={(n) => setSplit(splitRow(n, aisles))} />
+            <Stepper label={chair ? 'Total chairs' : 'Total'} value={total} min={1} max={MAX_PIECES} onChange={setTotal} />
+          </div>
+          <Choice label="Walking aisles" value={aisles} onChange={setAisles} options={[[0, 'None'], [1, 'Center'], [2, 'Two']]} />
+          {aisles === 2 && (
+            <div className="rows-grid">
+              <Stepper label="Middle, per row" value={split.middle} min={1} max={40} onChange={(middle) => setSplit({ ...split, middle })} />
+              <Stepper label="Each side, per row" value={split.left} min={1} max={20} onChange={(n) => setSplit({ ...split, left: n, right: n })} />
+            </div>
+          )}
+          {aisles > 0 && (
+            <div className="field">
+              <span className="field-label">Side sections</span>
+              <div className="rows-shapes" role="radiogroup" aria-label="Side sections">
+                {([['straight', 'Straight'], ['angled', 'Angled'], ['aligned', 'Angled, straight aisle']] as [Sides, string][]).map(([v, label]) => (
+                  <button key={v} role="radio" aria-checked={sides === v} className={sides === v ? 'on' : ''} onClick={() => setSides(v)}>
+                    <ShapeIcon sides={v} aisles={aisles} /><span>{label}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+          {aisles > 0 && sides !== 'straight' && (
+            <label className="field">
+              <span className="field-label rows-angle">Angle <b>{angle}°</b></span>
+              <input className="slider" type="range" min={5} max={60} step={5} value={angle} onChange={(e) => setAngle(Number(e.target.value))} />
+            </label>
+          )}
+          <button className="more-toggle" aria-expanded={spacing} onClick={() => setSpacing(!spacing)}>
+            <Icon name={spacing ? 'chevronDown' : 'chevronRight'} size={16} /> Spacing
+          </button>
+          {spacing && (
+            <div className="rows-grid three">
+              <Stepper label="Rows (ft)" value={gap.y} min={0} max={30} step={0.5} onChange={(y) => setGap({ ...gap, y })} />
+              <Stepper label={chair ? 'Chairs (ft)' : 'Each (ft)'} value={gap.x} min={0} max={30} step={0.25} onChange={(x) => setGap({ ...gap, x })} />
+              {aisles > 0 && <Stepper label="Aisle (ft)" value={aisleWidth} min={1} max={30} step={0.5} onChange={setAisleWidth} />}
+            </div>
+          )}
         </div>
       </div>
-      <div className="rows-grid three">
-        <Stepper label="Between rows (ft)" value={gap.y} min={0} max={30} step={0.5} onChange={(y) => setGap({ ...gap, y })} />
-        <Stepper label={chair ? 'Between chairs (ft)' : 'Between each (ft)'} value={gap.x} min={0} max={30} step={0.25} onChange={(x) => setGap({ ...gap, x })} />
-        {aisles > 0 && <Stepper label="Aisle width (ft)" value={aisleWidth} min={1} max={30} step={0.5} onChange={setAisleWidth} />}
-      </div>
-      <RowsPreview def={def} layout={layout} />
-      <p className={`rows-total ${tooBig || tooMany ? 'error-text' : 'muted'}`}>
-        {tooMany ? `That's ${total}. Please keep it to ${MAX_PIECES} or fewer at a time.`
-          : <>{total} × {def.name} · takes up {fmtFeet(layout.w)} × {fmtFeet(layout.h)}{tooBig && '. That is bigger than this room.'}</>}
-      </p>
     </Modal>
   );
 }
 
-function RowsPreview({ def, layout }: { def: ResourceDef; layout: RowLayout }) {
-  if (layout.spots.length > MAX_PIECES) return <div className="rows-preview" />;
-  const pad = Math.max(layout.w, layout.h) * 0.03;
+function RowsPicture({ def, store, layout }: { def: ResourceDef; store: EditorStore; layout: RowLayout }) {
+  const pad = Math.max(layout.w, layout.h) * 0.02;
+  // ready-made sets use their real picture (which fills 86% of its square)
+  const img = def.parts?.length || def.shape === 'half' ? resourcePreview(def, store.lookup) : null;
+  const sq = Math.max(def.width, def.height) / 0.86;
   return (
-    <div className="rows-preview">
-      <svg viewBox={`${-layout.w / 2 - pad} ${-layout.h / 2 - pad} ${layout.w + pad * 2} ${layout.h + pad * 2}`} aria-hidden="true">
-        {layout.spots.map((s, i) => def.shape === 'circle' && !def.parts?.length
-          ? <ellipse key={i} cx={s.x} cy={s.y} rx={def.width / 2} ry={def.height / 2} fill={def.color} />
-          : <rect key={i} x={s.x - def.width / 2} y={s.y - def.height / 2} width={def.width} height={def.height} rx={def.parts?.length ? def.width * 0.3 : 0} fill={def.color} />)}
-      </svg>
+    <svg viewBox={`${-layout.w / 2 - pad} ${-layout.h / 2 - pad} ${layout.w + pad * 2} ${layout.h + pad * 2}`} aria-hidden="true">
+      {layout.spots.map((s, i) => {
+        const transform = `translate(${s.x} ${s.y}) rotate(${s.rotation})`;
+        if (img) return <image key={i} href={img} x={-sq / 2} y={-sq / 2} width={sq} height={sq} transform={transform} />;
+        if (def.shape === 'circle') return <ellipse key={i} rx={def.width / 2} ry={def.height / 2} fill={def.color} transform={transform} />;
+        return <rect key={i} x={-def.width / 2} y={-def.height / 2} width={def.width} height={def.height} fill={def.color} transform={transform} />;
+      })}
+    </svg>
+  );
+}
+
+/** Tiny drawing of what each choice does, made with the same layout math as the real thing. */
+function ShapeIcon({ sides, aisles }: { sides: Sides; aisles: Aisles }) {
+  const l = rowLayout({
+    rows: 3, split: aisles === 2 ? { left: 3, middle: 4, right: 3 } : { left: 4, middle: 0, right: 4 }, aisleWidth: 2.6,
+    angle: sides === 'straight' ? 0 : 40, straightAisle: sides === 'aligned', itemW: 1, itemH: 1, gapX: 0.12, gapY: 0.9,
+  });
+  return (
+    <svg viewBox={`${-l.w / 2} ${-l.h / 2} ${l.w} ${l.h}`} aria-hidden="true">
+      {l.spots.map((s, i) => <rect key={i} x={-0.5} y={-0.5} width={1} height={1} fill="currentColor" transform={`translate(${s.x} ${s.y}) rotate(${s.rotation})`} />)}
+    </svg>
+  );
+}
+
+function Choice<T extends number | string>({ label, value, options, onChange }: { label: string; value: T; options: [T, string][]; onChange: (v: T) => void }) {
+  return (
+    <div className="field">
+      <span className="field-label">{label}</span>
+      <div className="segmented" role="radiogroup" aria-label={label}>
+        {options.map(([v, text]) => (
+          <button key={v} role="radio" aria-checked={value === v} className={value === v ? 'on' : ''} onClick={() => onChange(v)}>{text}</button>
+        ))}
+      </div>
     </div>
   );
 }
