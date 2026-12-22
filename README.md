@@ -112,6 +112,7 @@ shadows, font, toolbar/sidebar sizes) is in **`src/client/theme.css`**.
 | Ctrl/⌘ G | Group / ungroup |
 | Delete / Backspace | Delete |
 | Arrows (Shift = ×10) | Nudge by one map pixel |
+| Shift + drag | Move in a straight line (up/down or side to side) |
 | + / − | Bring forward / send backward (past the next overlapping item) |
 | Ctrl/⌘ + / − | Bring to front / send to back |
 | Hold Space, or middle mouse | Pan |
