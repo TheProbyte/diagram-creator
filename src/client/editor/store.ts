@@ -703,11 +703,11 @@ export class EditorStore {
     if (dir === 1) {
       const top = Math.max(...selIdx);
       for (let i = top + 1; i < items.length; i++) if (!sel.has(items[i].id) && aabbOverlap(this.aabb(items[i]), box)) { target = i; break; }
-      if (target < 0) target = items.length - 1;
+      if (target < 0) target = top + 1; // nothing touching: one layer
     } else {
       const bottom = Math.min(...selIdx);
       for (let i = bottom - 1; i >= 0; i--) if (!sel.has(items[i].id) && aabbOverlap(this.aabb(items[i]), box)) { target = i; break; }
-      if (target < 0) target = 0;
+      if (target < 0) target = bottom - 1;
     }
     const moving = items.filter((i) => sel.has(i.id));
     const rest = items.filter((i) => !sel.has(i.id));
