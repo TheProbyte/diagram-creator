@@ -8,6 +8,7 @@ import { RoomPicker } from './pages/RoomPicker';
 import { TrashPage } from './pages/Trash';
 import { PeoplePage } from './pages/People';
 import { ReportsPage } from './pages/Reports';
+import { SharedPage } from './pages/Shared';
 import { MenuHost } from './ui/dialogs';
 import { openShortcuts, useKeys } from './ui/keys';
 import { onAnyRightClick } from './ui/siteMenu';
@@ -34,6 +35,9 @@ export function App() {
   }, [user]);
 
   if (!auth) return <div className="page-center"><div className="spinner" /></div>;
+  // share links work without signing in
+  const shared = loc.path.match(/^\/s\/([\w-]+)$/);
+  if (shared) return <><SharedPage key={shared[1]} token={shared[1]} user={user} onSignedIn={(user) => setAuth({ user })} /><MenuHost /></>;
   if (!user) return <LoginPage hasSharedWork={auth.hasSharedWork} onSignedIn={(user) => { setAuth({ user }); navigate(location.pathname === '/login' ? '/' : location.pathname + location.search, true); }} />;
 
   const signOut = async () => {
@@ -44,7 +48,7 @@ export function App() {
 
   const page = () => {
     const editor = loc.path.match(/^\/(d|new)\/([\w-]+)$/);
-    if (editor) return <EditorPage id={editor[1] === 'd' ? editor[2] : undefined} newRoom={editor[1] === 'new' ? editor[2] : undefined} user={user} />;
+    if (editor) return <EditorPage id={editor[1] === 'd' ? editor[2] : undefined} newRoom={editor[1] === 'new' ? editor[2] : undefined} setup={new URLSearchParams(loc.search).get('setup') ?? undefined} user={user} />;
     if (loc.path === '/people' && user.role === 'manager') return <PeoplePage user={user} onSignOut={signOut} />;
     if (loc.path === '/reports' && user.role === 'manager') return <ReportsPage user={user} onSignOut={signOut} />;
     if (loc.path === '/new') return <RoomPicker user={user} onSignOut={signOut} at={new URLSearchParams(loc.search).get('at')} />;

@@ -178,6 +178,35 @@ export interface DiagramSummary {
   updatedAt: number;
   version: number;
   thumbVersion: number;
+  /** There is a link other people can open. */
+  shared?: boolean;
+}
+
+/** A starting point a manager saved for a room. */
+export interface SetupSummary {
+  id: string;
+  name: string;
+  locationId: string;
+  seats: number;
+  thumb: number; // version of its picture; 0 = none
+}
+
+export interface ShareInfo { token: string | null; copies: boolean }
+
+/** What someone sees who opens a share link. */
+export interface SharedDiagram {
+  name: string;
+  event: EventInfo;
+  doc: DiagramDoc;
+  version: number;
+  updatedAt: number;
+  from: string;
+  copies: boolean;
+  /** Set when it's your own diagram. */
+  ownId: string | null;
+  /** The copy you already made from this link. */
+  myCopy: string | null;
+  room: RoomData;
 }
 
 export interface DeletedDiagram extends DiagramSummary {

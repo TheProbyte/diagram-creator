@@ -1,5 +1,5 @@
 // Small fetch wrapper for the Worker API.
-import type { DeletedDiagram, Diagram, DiagramDoc, DiagramSummary, EventInfo, MapConfig, Person, Report, ReportKind, ResourceDef, RoomData, User } from '../shared/types';
+import type { DeletedDiagram, Diagram, DiagramDoc, DiagramSummary, EventInfo, MapConfig, Person, Report, ReportKind, ResourceDef, RoomData, SetupSummary, SharedDiagram, ShareInfo, User } from '../shared/types';
 
 export class ApiError extends Error {
   constructor(public status: number, message: string, public data: any = {}) {
@@ -66,6 +66,18 @@ export const api = {
   renameDiagram: (id: string, name: string) => call<{ version: number }>('PATCH', `/api/diagrams/${id}`, { name }),
   duplicateDiagram: (id: string) => call<{ diagram: DiagramSummary }>('POST', `/api/diagrams/${id}/duplicate`, {}),
   deleteDiagram: (id: string) => call('DELETE', `/api/diagrams/${id}`),
+  share: (id: string) => call<ShareInfo>('GET', `/api/diagrams/${id}/share`),
+  setShare: (id: string, copies: boolean) => call<ShareInfo>('PUT', `/api/diagrams/${id}/share`, { copies }),
+  stopSharing: (id: string) => call('DELETE', `/api/diagrams/${id}/share`),
+  shared: (token: string) => call<SharedDiagram>('GET', `/api/shared/${token}`),
+  copyShared: (token: string) => call<{ id: string }>('POST', `/api/shared/${token}/copy`, {}),
+
+  setups: () => call<{ setups: SetupSummary[] }>('GET', '/api/setups'),
+  setup: (id: string) => call<{ name: string; locationId: string; event: EventInfo; doc: DiagramDoc }>('GET', `/api/setups/${id}`),
+  saveSetup: (d: { diagramId: string; name: string; replace?: boolean }) => call<{ setup: SetupSummary }>('POST', '/api/setups', d),
+  renameSetup: (id: string, name: string) => call('PATCH', `/api/setups/${id}`, { name }),
+  deleteSetup: (id: string) => call('DELETE', `/api/setups/${id}`),
+
   trash: () => call<{ diagrams: DeletedDiagram[] }>('GET', '/api/trash'),
   restoreDiagram: (id: string) => call('POST', `/api/trash/${id}/restore`, {}),
   deleteForever: (id: string) => call('DELETE', `/api/trash/${id}`),

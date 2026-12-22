@@ -3,6 +3,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { ResourceDef } from '../../shared/types';
 import { isChair } from '../../shared/geometry';
 import { pieceCount, rowLayout, rowSize, splitRow, type Aisles, type RowLayout, type RowSplit } from '../../shared/rows';
+import { gapFor, hasTable } from '../../shared/spacing';
 import { Icon } from '../ui/Icon';
 import { Modal } from '../ui/dialogs';
 import { Reveal, Segmented } from '../ui/motion';
@@ -13,20 +14,23 @@ import type { EditorStore } from './store';
 const MAX_PIECES = 600;
 type Sides = 'straight' | 'angled' | 'aligned';
 
-/** Clear space between pieces, in feet: chairs sit close together, tables need room to walk. */
-const defaultsFor = (r?: ResourceDef) => (r && isChair(r)
+/** What can be placed: adult chairs first, then other chairs, then the rest in the room's own order. */
+export function furnitureList(store: EditorStore) {
+  const rs = store.room.resources;
+  const chairs = rs.filter(isChair).sort((a, b) => Number(/kid/i.test(a.name)) - Number(/kid/i.test(b.name)));
+  return [...chairs, ...rs.filter((r) => !isChair(r))];
+}
+
+/** Clear space between pieces, in feet: chairs sit close together, tables get room to walk between them. */
+const defaultsFor = (r: ResourceDef | undefined, store: EditorStore) => (r && isChair(r)
   ? { rows: 6, perRow: 10, aisles: 1 as Aisles, gap: { x: 0.25, y: 1.5 } }
-  : { rows: 3, perRow: 3, aisles: 0 as Aisles, gap: { x: 3, y: 3 } });
+  : { rows: 3, perRow: 3, aisles: 0 as Aisles, gap: r && hasTable(r, store.lookup) ? gapFor(r, store.tableSpace, store.lookup) : { x: 3, y: 3 } });
 
 export function RowsDialog({ store, startWith, onPlace, onClose }: { store: EditorStore; startWith?: string; onPlace: (resourceId: string, layout: RowLayout) => void; onClose: () => void }) {
-  const list = useMemo(() => {
-    const rs = store.room.resources;
-    const chairs = rs.filter(isChair).sort((a, b) => Number(/kid/i.test(a.name)) - Number(/kid/i.test(b.name)));
-    return [...chairs, ...rs.filter((r) => !isChair(r))];
-  }, [store.room.resources]);
+  const list = useMemo(() => furnitureList(store), [store.room.resources]);
   const [id, setId] = useState(() => (list.some((r) => r.id === startWith) ? startWith! : list[0]?.id ?? ''));
   const def = list.find((r) => r.id === id);
-  const start = defaultsFor(def);
+  const start = defaultsFor(def, store);
   const [rows, setRowsRaw] = useState(start.rows);
   const [sideOnly, setSideOnly] = useState<number | null>(null); // rows on the sides; null = same as the middle
   const [aisles, setAislesRaw] = useState<Aisles>(start.aisles);
@@ -64,8 +68,9 @@ export function RowsDialog({ store, startWith, onPlace, onClose }: { store: Edit
   const setAisles = (a: Aisles) => { setAislesRaw(a); setSideOnly(null); setSplit(splitRow(Math.max(a + 1, perRow), a)); };
   const pick = (next: string) => {
     const r = list.find((x) => x.id === next);
+    const d = defaultsFor(r, store), usual = defaultsFor(def, store).gap;
+    if (gap.x === usual.x && gap.y === usual.y) setGap(d.gap); // each kind of table has its own; keep a gap that was typed in
     if (r && isChair(r) !== chair) {
-      const d = defaultsFor(r);
       setRows(d.rows); setSideOnly(null); setAislesRaw(d.aisles); setSplit(splitRow(d.perRow, d.aisles)); setGap(d.gap);
     }
     setId(next);
@@ -205,7 +210,7 @@ function ShapeIcon({ sides, aisles }: { sides: Sides; aisles: Aisles }) {
   );
 }
 
-function Stepper({ label, bare, value, min, max, step = 1, onChange }: { label: string; bare?: boolean; value: number; min: number; max: number; step?: number; onChange: (v: number) => void }) {
+export function Stepper({ label, bare, value, min, max, step = 1, onChange }: { label: string; bare?: boolean; value: number; min: number; max: number; step?: number; onChange: (v: number) => void }) {
   const [draft, setDraft] = useState<string | null>(null); // what's being typed, even if not valid yet
   const fit = (v: number) => Math.min(max, Math.max(min, step >= 1 ? Math.round(v) : Math.round(v * 100) / 100));
   const type = (t: string) => {

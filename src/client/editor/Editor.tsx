@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import type { Diagram, RoomData, TextItem, User } from '../../shared/types';
+import type { Diagram, RoomData, SetupSummary, TextItem, User } from '../../shared/types';
 import { emptyEvent } from '../../shared/types';
 import { ROOMS_BY_ID, roomLabel } from '../../shared/locations';
 import { api, ApiError } from '../api';
@@ -9,6 +9,8 @@ import { clearToasts, menuUnder, Modal, promptDialog, showMenu, toast, type Menu
 import { isCovered, isTyping, MOD } from '../ui/keys';
 import { PHONE, useMedia, useSwipeDown } from '../ui/touch';
 import { openReport } from '../ui/ReportDialog';
+import { openShare } from '../ui/ShareDialog';
+import { saveAsSetup, StartWith } from '../ui/setups';
 import { menuTaken, settingsItems } from '../ui/siteMenu';
 import { CanvasEngine, type EngineCallbacks } from './engine';
 import { EditorController } from './controller';
@@ -16,34 +18,43 @@ import { EventDialog, ExportFlow } from './ExportFlow';
 import { loadImage, renderThumb, resourceSummary } from './sheet';
 import { Sidebar } from './Sidebar';
 import { FloatingToolbar, arrangeMenu } from './FloatingToolbar';
+import { FillPanel, SpaceBar } from './FillPanel';
 import { RowsDialog } from './RowsDialog';
 import { EditorStore } from './store';
 import { FONT, measureText } from './render';
 
-/** Opens a saved diagram (`id`), or a blank one for a room (`newRoom`) that isn't saved until something changes. */
-export function EditorPage({ id, newRoom, user }: { id?: string; newRoom?: string; user: User }) {
+/** Opens a saved diagram (`id`), or a new one for a room (`newRoom`, blank or from a ready-made `setup`) that isn't saved until something changes. */
+export function EditorPage({ id, newRoom, setup, user }: { id?: string; newRoom?: string; setup?: string; user: User }) {
   const created = useRef<string | null>(null); // our own new diagram, once it has been saved
-  const [state, setState] = useState<{ diagram: Diagram; room: RoomData; image: HTMLImageElement | null } | { error: string } | null>(null);
+  const [state, setState] = useState<{ key: string; diagram: Diagram; room: RoomData; image: HTMLImageElement | null } | { error: string } | null>(null);
+  const [offer, setOffer] = useState<SetupSummary[]>([]); // ready-made setups for the empty room that was opened
   useEffect(() => {
     if (id && id === created.current) return; // the blank diagram just got its own address; keep going
     let alive = true;
     setState(null);
+    setOffer([]);
     (async () => {
       try {
         const diagram: Diagram = id ? (await api.diagram(id)).diagram : {
           id: '', ownerId: user.id, name: `${ROOMS_BY_ID.get(newRoom!)?.name ?? 'Room'} setup`, locationId: newRoom!, eventDate: null,
           version: 0, createdAt: 0, updatedAt: 0, thumbVersion: 0, event: emptyEvent(), doc: { items: [], resourceSnapshots: {} },
         };
+        if (setup && !id) {
+          const from = await api.setup(setup);
+          Object.assign(diagram, { name: from.name, locationId: from.locationId, event: from.event, doc: from.doc });
+        }
+        const offers = id || setup ? [] : api.setups().then((r) => r.setups.filter((s) => s.locationId === newRoom), () => []);
         const room = await api.room(diagram.locationId);
         const image = room.map.imageUrl ? await loadImage(room.map.imageUrl).catch(() => null) : null;
         await document.fonts?.load(`700 16px ${FONT}`).catch(() => {});
-        if (alive) setState({ diagram, room, image });
+        const start = await offers;
+        if (alive) { setOffer(start); setState({ key: id ?? `${newRoom} ${setup ?? ''}`, diagram, room, image }); }
       } catch (e) {
         if (alive) setState({ error: e instanceof Error ? e.message : 'Could not open this diagram.' });
       }
     })();
     return () => { alive = false; };
-  }, [id, newRoom, user.id]);
+  }, [id, newRoom, setup, user.id]);
 
   if (!state) return <div className="page-center"><div className="spinner" /><p className="muted">Opening diagram…</p></div>;
   if ('error' in state) return (
@@ -52,8 +63,11 @@ export function EditorPage({ id, newRoom, user }: { id?: string; newRoom?: strin
       <button className="btn btn-primary" onClick={() => navigate('/')}>Back to My Diagrams</button>
     </div>
   );
-  return <EditorView key={state.diagram.id || state.diagram.locationId} diagram={state.diagram} room={state.room} image={state.image} user={user}
-    onCreated={(newId) => { created.current = newId; navigate(`/d/${newId}`, true); }} />;
+  return <>
+    <EditorView key={state.key} diagram={state.diagram} room={state.room} image={state.image} user={user}
+      onCreated={(newId) => { created.current = newId; navigate(`/d/${newId}`, true); }} />
+    {offer.length > 0 && <StartWith setups={offer} user={user} locationId={state.diagram.locationId} onClose={() => setOffer([])} />}
+  </>;
 }
 
 function useStore(store: EditorStore) {
@@ -81,6 +95,7 @@ function EditorView({ diagram, room, image: initialImage, user, onCreated }: { d
   useSwipeDown(sheetRef, closeDrawer, PHONE);
   const [conflictOpen, setConflictOpen] = useState(false);
   const [rowsOpen, setRowsOpen] = useState<{ id?: string } | null>(null);
+  const [fillWith, setFillWith] = useState<string | undefined>();
   const [engineReady, setEngineReady] = useState<CanvasEngine | null>(null);
 
   const ctl = useMemo(() => new EditorController(store, {
@@ -93,6 +108,7 @@ function EditorView({ diagram, room, image: initialImage, user, onCreated }: { d
       toast(`${name} added`, 'success', 4500, again && { label: 'Add another', onClick: again }, 'added');
     },
     makeRows: (id) => { setDrawer(null); setRowsOpen({ id }); },
+    fillArea: (id) => { setDrawer(null); clearToasts(); setFillWith(id); store.setTool('fill'); },
     setImage: (img) => { setImage(img); engineRef.current?.setImage(img); },
   }), [store]);
 
@@ -215,6 +231,19 @@ function EditorView({ diagram, room, image: initialImage, user, onCreated }: { d
     navigate('/');
   }, [store, ctl, doSave, uploadThumb]);
 
+  /** Sharing and ready-made setups use the saved diagram, so save it (and its picture) first. */
+  const savedId = useCallback(async (): Promise<string | null> => {
+    for (let i = 0; i < 40 && (!store.diagramId || store.saveState !== 'saved') && store.saveState !== 'conflict'; i++) {
+      if (!saver.current.inflight && !(await doSave(!store.diagramId))) await new Promise((r) => setTimeout(r, 200));
+      else if (saver.current.inflight) await new Promise((r) => setTimeout(r, 200));
+    }
+    if (!store.diagramId || store.saveState !== 'saved') { toast('Could not save this diagram. Please try again.', 'error', 5000); return null; }
+    await uploadThumb();
+    return store.diagramId;
+  }, [store, doSave, uploadThumb]);
+  const share = async () => { const id = await savedId(); if (id) void openShare({ id, name: store.name }); };
+  const makeSetup = async () => { const id = await savedId(); if (id) void saveAsSetup(id, store.event.eventName || store.name, store.room.locationId); };
+
   // ---- keyboard shortcuts
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -236,7 +265,7 @@ function EditorView({ diagram, room, image: initialImage, user, onCreated }: { d
       if (k === 'Escape') {
         handled();
         if (s.mode === 'resourceEdit') ctl.exitResourceEdit();
-        else if (s.tool === 'measure') s.setTool('select');
+        else if (s.tool === 'measure' || s.tool === 'fill') s.setTool('select');
         else s.select([]);
         return;
       }
@@ -252,7 +281,7 @@ function EditorView({ diagram, room, image: initialImage, user, onCreated }: { d
       if (!mod && !e.altKey) {
         const tools: Record<string, () => void> = {
           v: () => s.setTool('select'), h: () => s.setTool('pan'), m: () => s.setTool(s.tool === 'measure' ? 'select' : 'measure'),
-          w: () => ctl.makeRows(),
+          w: () => ctl.makeRows(), a: () => ctl.fillArea(), g: () => s.setCheckSpace(!s.checkSpace),
           t: () => ctl.editText(s.addText()), r: () => s.addShape('rect'), c: () => s.addShape('ellipse'), l: () => s.addShape('line'),
           z: () => eng.smoothZoom(e.shiftKey ? 0.7 : 1.4), f: () => eng.smoothFit(),
           s: () => { s.toggleSnap(); toast(s.snapEnabled ? 'Snapping is on' : 'Snapping is off', 'info', 1500); },
@@ -326,7 +355,7 @@ function EditorView({ diagram, room, image: initialImage, user, onCreated }: { d
       { label: 'Copy', icon: 'copy' as const, shortcut: `${MOD}C`, onSelect: () => s.copy() },
       { label: 'Turn a quarter turn', icon: 'rotate' as const, shortcut: 'Q', onSelect: () => s.turnSelection() },
       ...(one?.type === 'text' ? [{ label: 'Edit words', icon: 'edit' as const, onSelect: () => ctl.editText(one.id) }] : []),
-      ...(oneDef ? [{ label: 'Make rows of these…', icon: 'rows' as const, onSelect: () => ctl.makeRows(oneDef.id) }] : []),
+      ...(oneDef ? [{ label: 'Make rows of these…', icon: 'rows' as const, onSelect: () => ctl.makeRows(oneDef.id) }, { label: 'Fill an area with these…', icon: 'fill' as const, onSelect: () => ctl.fillArea(oneDef.id) }] : []),
       ...(s.selectionUnits.length > 1 ? [{ label: 'Line up or space evenly…', icon: 'alignCenterX' as const, onSelect: () => showMenu(x, y, arrangeMenu(s)) }] : []),
       ...(s.selectionIsGroup || picked.length > 1 ? [{ label: s.selectionIsGroup ? 'Ungroup' : 'Group together', icon: s.selectionIsGroup ? 'ungroup' as const : 'group' as const, shortcut: `${MOD}G`, onSelect: () => s.toggleGroup() }] : []),
     ]),
@@ -350,6 +379,12 @@ function EditorView({ diagram, room, image: initialImage, user, onCreated }: { d
   const viewItems = (): MenuEntry[] => [
     { label: 'Fit the whole room', icon: 'fit', shortcut: 'F', onSelect: () => eng?.smoothFit() },
     { label: s.snapEnabled ? 'Turn snapping off' : 'Turn snapping on', icon: 'magnet', shortcut: 'S', onSelect: () => s.toggleSnap() },
+    ...(normal ? [spaceItem()] : []),
+  ];
+  function spaceItem(): MenuEntry { return { label: s.checkSpace ? 'Stop checking walking space' : 'Check walking space', icon: 'gap', shortcut: 'G', onSelect: () => s.setCheckSpace(!s.checkSpace) }; }
+  const shareItems = (): MenuEntry[] => [
+    { label: 'Share a link…', icon: 'share', onSelect: share },
+    ...(isManager ? [{ label: 'Save as a ready-made setup…', icon: 'bookmark' as const, disabled: !s.items.length, onSelect: makeSetup }] : []),
   ];
 
   /** Right-click on the room itself. New things go right where you clicked. */
@@ -363,6 +398,7 @@ function EditorView({ diagram, room, image: initialImage, user, onCreated }: { d
     { label: 'Add text here', icon: 'text', onSelect: () => ctl.editText(s.addText(at)) },
     { label: 'Add a rectangle here', icon: 'square', onSelect: () => s.addShape('rect', at) },
     { label: 'Make rows…', icon: 'rows', shortcut: 'W', onSelect: () => ctl.makeRows() },
+    { label: 'Fill an area…', icon: 'fill', shortcut: 'A', onSelect: () => ctl.fillArea() },
     { label: 'Measure a distance', icon: 'measure', shortcut: 'M', onSelect: () => s.setTool('measure') },
     'divider',
     { label: 'Select all', icon: 'pointer', shortcut: `${MOD}A`, disabled: !s.items.length, onSelect: () => s.selectAll() },
@@ -379,7 +415,9 @@ function EditorView({ diagram, room, image: initialImage, user, onCreated }: { d
     { label: 'Rename', icon: 'edit', onSelect: rename },
     { label: 'Save now', icon: 'save', onSelect: () => doSave(true).then((ok) => ok && toast('Saved', 'success', 1500)) },
     { label: 'Download or print', icon: 'download', onSelect: () => setExportOpen(true) },
+    ...shareItems(),
     'divider',
+    spaceItem(),
     { label: 'Select all', icon: 'pointer', disabled: !s.items.length, onSelect: () => s.selectAll() },
     { label: 'Paste', icon: 'copy', disabled: !s.canPaste, onSelect: () => s.paste() },
     { label: s.snapEnabled ? 'Turn snapping off' : 'Turn snapping on', icon: 'magnet', onSelect: () => s.toggleSnap() },
@@ -396,6 +434,7 @@ function EditorView({ diagram, room, image: initialImage, user, onCreated }: { d
       'divider' as const,
       { label: 'Event details', icon: 'calendar' as const, onSelect: () => setEventOpen(true) },
       { label: 'Download or print', icon: 'download' as const, shortcut: `${MOD}P`, onSelect: () => setExportOpen(true) },
+      ...shareItems(),
       ...(isManager ? [{ label: 'Edit room map', icon: 'map' as const, onSelect: () => ctl.enterMapEdit() }] : []),
     ] : []),
     'divider',
@@ -429,6 +468,7 @@ function EditorView({ diagram, room, image: initialImage, user, onCreated }: { d
             <ToolBtn icon="pointer" text="Select" label="Select and move items (V)" active={s.tool === 'select'} onClick={() => s.setTool('select')} />
             <ToolBtn icon="hand" text="Move map" label="Drag the map around (H, or hold Space)" active={s.tool === 'pan'} onClick={() => s.setTool('pan')} />
             <ToolBtn className="hide-md" icon="measure" text="Measure" label="Measuring tape: drag between two points (M)" active={s.tool === 'measure'} onClick={() => s.setTool(s.tool === 'measure' ? 'select' : 'measure')} />
+            <ToolBtn className="hide-md" icon="gap" text="Spacing" label="Check walking space between tables (G)" active={s.checkSpace} onClick={() => s.setCheckSpace(!s.checkSpace)} />
             <span className="tb-sep" />
             <ToolBtn icon="undo" text="Undo" label={`Undo (${MOD}Z)`} disabled={!s.canUndo || !normal} onClick={() => s.undo()} />
             <ToolBtn icon="redo" text="Redo" label={`Redo (${MOD}Shift+Z)`} disabled={!s.canRedo || !normal} onClick={() => s.redo()} />
@@ -445,6 +485,7 @@ function EditorView({ diagram, room, image: initialImage, user, onCreated }: { d
         <div className="tb-group tb-right">
           {mapEdit ? <span className="mode-pill">Editing room map</span> : <>
             {isManager && normal && <button className="tb-btn hide-md" onClick={() => ctl.enterMapEdit()} title="Edit room map (manager)"><Icon name="map" /><span className="tb-label hide-lg">Edit map</span></button>}
+            {normal && <button className="tb-btn" onClick={(e) => (isManager ? menuUnder(e.currentTarget, shareItems(), 'right') : share())} title={isManager ? 'Share a link, or save as a ready-made setup' : 'Share a link'}><Icon name="share" /><span className="tb-label hide-lg">Share</span></button>}
             <button className="tb-btn" onClick={() => doSave(true).then((ok) => ok && toast('Saved', 'success', 1500))} title={`Save (${MOD}S)`}><Icon name="save" /><span className="tb-label hide-sm">Save</span></button>
             <button className="btn btn-primary tb-export" onClick={() => setExportOpen(true)} disabled={!normal}><Icon name="download" size={18} /><span className="hide-sm">Download</span></button>
           </>}
@@ -474,6 +515,9 @@ function EditorView({ diagram, room, image: initialImage, user, onCreated }: { d
           )}
           {editingText && <TextEditOverlay store={s} engine={eng} id={editingText} onDone={() => setEditingText(null)} />}
           {normal && s.tool === 'measure' && <div className="mode-banner">{s.tapes.length ? <>Furniture snaps to your lines · <button className="link" onClick={() => s.setTapes([])}>Clear all</button></> : 'Drag between two points to measure'} · <button className="link" onClick={() => s.setTool('select')}>Done</button></div>}
+          {normal && s.tool === 'fill' && !s.fillBox && <FillHint store={s} />}
+          {normal && s.tool === 'fill' && <FillPanel store={s} engine={engineReady} startWith={fillWith} onPlaced={(n) => toast(`Added ${n} as one group. Drag it to move them all, or Ungroup to move one.`, 'success', 5000)} />}
+          {normal && s.checkSpace && (s.tool === 'select' || s.tool === 'pan') && <SpaceBar store={s} />}
           {phone && picking && <div className="mode-banner">Tap two points on the map · <button className="link" onClick={() => ctl.toggleMeasure()}>Cancel</button></div>}
           {s.mode === 'resourceEdit' && <div className="mode-banner">Editing resource for this room · <button className="link" onClick={() => ctl.exitResourceEdit()}>Exit</button></div>}
           <FloatingToolbar store={s} engine={engineReady} hidden={!!editingText || drawer === 'item'} mod={MOD} onEdit={phone ? () => setDrawer('item') : undefined}
@@ -522,6 +566,10 @@ function EditorView({ diagram, room, image: initialImage, user, onCreated }: { d
       )}
     </div>
   );
+}
+
+function FillHint({ store }: { store: EditorStore }) {
+  return <div className="mode-banner">Drag a box on the floor to fill it · <button className="link" onClick={() => store.setTool('select')}>Cancel</button></div>;
 }
 
 function DockBtn({ icon, text, active, main, onClick }: { icon: IconName; text: string; active?: boolean; main?: boolean; onClick: () => void }) {

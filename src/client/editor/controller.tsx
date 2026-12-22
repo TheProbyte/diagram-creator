@@ -13,6 +13,8 @@ export interface ControllerHooks {
   editEvent: () => void;
   editText: (id: string) => void;
   makeRows: (resourceId?: string) => void;
+  /** Draw a box on the floor and fill it. */
+  fillArea: (resourceId?: string) => void;
   /** Something was just added from the panel. `again` adds another one. */
   added: (name: string, again?: () => void) => void;
   setImage: (img: HTMLImageElement | null) => void;
@@ -37,6 +39,7 @@ export class EditorController {
     this.hooks.added({ rect: 'Rectangle', ellipse: 'Circle', triangle: 'Triangle', line: 'Line' }[shape]);
   }
   makeRows(resourceId?: string) { this.hooks.makeRows(resourceId); }
+  fillArea(resourceId?: string) { this.hooks.fillArea(resourceId); }
 
   /** Returns false (after explaining why) if the rows couldn't be placed. */
   placeRows(resourceId: string, layout: RowLayout): boolean {

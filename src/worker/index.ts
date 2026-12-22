@@ -4,7 +4,8 @@
 
 import { ROOMS_BY_ID } from '../shared/locations';
 import { FURNITURE_VERSION, defaultResourcesFor } from '../shared/defaultResources';
-import type { DiagramDoc, EventInfo, MapConfig, Person, Report, ResourceDef, User } from '../shared/types';
+import { countSeats } from '../shared/geometry';
+import { emptyEvent, type DiagramDoc, type EventInfo, type MapConfig, type Person, type Report, type ResourceDef, type User } from '../shared/types';
 import mapManifest from '../shared/generated/maps.json';
 import mapSettings from '../shared/mapSettings.json';
 import { ASSETS } from './generated/assets';
@@ -333,18 +334,19 @@ async function bumpConfigVersion(env: Env, locationId: string, userId: string) {
 interface DiagramRow {
   id: string; owner_id: string; name: string; location_id: string; event_json: string; doc_json: string;
   event_date: string | null; version: number; created_at: number; updated_at: number; thumb_version: number;
+  share_token: string | null; share_copies: number;
 }
 
 const summary = (r: DiagramRow) => ({
   id: r.id, name: r.name, locationId: r.location_id, eventDate: r.event_date, createdAt: r.created_at,
-  updatedAt: r.updated_at, version: r.version, thumbVersion: r.thumb_version,
+  updatedAt: r.updated_at, version: r.version, thumbVersion: r.thumb_version, shared: !!r.share_token,
 });
 
 const full = (r: DiagramRow) => ({ ...summary(r), ownerId: r.owner_id, event: JSON.parse(r.event_json) as EventInfo, doc: JSON.parse(r.doc_json) as DiagramDoc });
 
 async function ownDiagram(env: Env, user: User, id: string): Promise<DiagramRow> {
   const row = await env.DB.prepare(
-    `SELECT id, owner_id, name, location_id, event_json, doc_json, event_date, version, created_at, updated_at, thumb_version FROM diagrams WHERE id = ? AND deleted_at IS NULL`,
+    `SELECT id, owner_id, name, location_id, event_json, doc_json, event_date, version, created_at, updated_at, thumb_version, share_token, share_copies FROM diagrams WHERE id = ? AND deleted_at IS NULL`,
   ).bind(id).first<DiagramRow>();
   if (!row || row.owner_id !== user.id) throw new HttpError(404, 'Diagram not found.');
   return row;
@@ -549,7 +551,7 @@ route('DELETE', '/api/rooms/:id/snapshots/:sid', async (req, env, p) => {
 route('GET', '/api/diagrams', async (req, env) => {
   const user = await requireUser(req, env);
   const rows = await env.DB.prepare(
-    `SELECT id, owner_id, name, location_id, '' AS event_json, '' AS doc_json, event_date, version, created_at, updated_at, thumb_version
+    `SELECT id, owner_id, name, location_id, '' AS event_json, '' AS doc_json, event_date, version, created_at, updated_at, thumb_version, share_token
      FROM diagrams WHERE owner_id = ? AND deleted_at IS NULL ORDER BY updated_at DESC`,
   ).bind(user.id).all<DiagramRow>();
   return json({ diagrams: rows.results.map(summary) });
@@ -688,6 +690,142 @@ route('DELETE', '/api/diagrams/:id', async (req, env, p) => {
   return json({ ok: true });
 });
 
+// ---- share links: anyone with the link can look, without signing in. The diagram itself only ever changes for its owner.
+const shareInfo = (r: { share_token: string | null; share_copies: number }) => ({ token: r.share_token, copies: !!r.share_copies });
+
+route('GET', '/api/diagrams/:id/share', async (req, env, p) => json(shareInfo(await ownDiagram(env, await requireUser(req, env), p.id))));
+
+route('PUT', '/api/diagrams/:id/share', async (req, env, p) => {
+  const user = await requireUser(req, env);
+  const { copies } = await body<{ copies?: boolean }>(req);
+  if (typeof copies !== 'boolean') throw new HttpError(400, 'Invalid request.');
+  await ownDiagram(env, user, p.id);
+  const row = await env.DB.prepare(`UPDATE diagrams SET share_token = coalesce(share_token, ?), share_copies = ? WHERE id = ? AND owner_id = ? RETURNING share_token, share_copies`)
+    .bind(randomToken(), copies ? 1 : 0, p.id, user.id).first<{ share_token: string; share_copies: number }>();
+  return json(shareInfo(row!));
+});
+
+route('DELETE', '/api/diagrams/:id/share', async (req, env, p) => {
+  const user = await requireUser(req, env);
+  await ownDiagram(env, user, p.id);
+  await env.DB.prepare(`UPDATE diagrams SET share_token = NULL WHERE id = ? AND owner_id = ?`).bind(p.id, user.id).run();
+  return json({ ok: true });
+});
+
+async function sharedDiagram(env: Env, token: string): Promise<DiagramRow & { owner_name: string }> {
+  const row = await env.DB.prepare(
+    `SELECT d.id, d.owner_id, d.name, d.location_id, d.event_json, d.doc_json, d.event_date, d.version, d.created_at, d.updated_at, d.thumb_version, d.share_token, d.share_copies, u.name AS owner_name
+     FROM diagrams d JOIN users u ON u.id = d.owner_id WHERE d.share_token = ? AND d.deleted_at IS NULL`,
+  ).bind(token).first<DiagramRow & { owner_name: string }>();
+  if (!row) throw new HttpError(404, 'This link no longer works. The diagram may have been deleted, or sharing was turned off.');
+  return row;
+}
+
+route('GET', '/api/shared/:token', async (req, env, p) => {
+  const d = await sharedDiagram(env, p.token);
+  const user = await currentUser(req, env);
+  const room = await getRoom(env, d.location_id);
+  const mine = user && await env.DB.prepare(`SELECT id FROM diagrams WHERE owner_id = ? AND copied_from = ? AND deleted_at IS NULL ORDER BY updated_at DESC LIMIT 1`).bind(user.id, d.id).first<{ id: string }>();
+  return json({
+    name: d.name, event: { ...emptyEvent(), ...JSON.parse(d.event_json) }, doc: JSON.parse(d.doc_json), version: d.version, updatedAt: d.updated_at,
+    from: d.owner_name, copies: !!d.share_copies,
+    // whoever made it can go straight to the real one; anyone else to the copy they already have
+    ownId: user?.id === d.owner_id ? d.id : null, myCopy: mine?.id ?? null,
+    // no manager-only areas, and a picture address that works without signing in
+    room: { ...room, map: { ...room.map, zones: [], thumbUrl: null, imageUrl: room.map.imageUrl && `/api/shared/${p.token}/map?v=${room.configVersion}-${room.map.imageUrl.split('?v=')[1] ?? ''}` } },
+  });
+});
+
+route('GET', '/api/shared/:token/map', async (_req, env, p) => {
+  const d = await sharedDiagram(env, p.token);
+  const url = toMapConfig(d.location_id, (await loadConfig(env, d.location_id)).config).imageUrl;
+  const key = url?.replace(/\?.*/, '').replace(/^\/api\/files\//, '').replace(/^\/maps\//, 'static-maps/');
+  const obj = key && env.FILES ? await env.FILES.get(key) : null;
+  if (!obj) return new Response('Not found', { status: 404 });
+  return new Response(obj.body, { headers: { 'content-type': obj.httpMetadata?.contentType ?? 'image/webp', 'cache-control': 'private, max-age=86400' } });
+});
+
+route('POST', '/api/shared/:token/copy', async (req, env, p) => {
+  const user = await requireUser(req, env);
+  const d = await sharedDiagram(env, p.token);
+  if (!d.share_copies && d.owner_id !== user.id) throw new HttpError(403, 'This diagram was shared to look at only.');
+  const id = newId(), t = now();
+  await env.DB.prepare(
+    `INSERT INTO diagrams (id, owner_id, name, location_id, event_json, doc_json, event_date, version, created_at, updated_at, thumb, thumb_version, copied_from)
+     SELECT ?, ?, name, location_id, event_json, doc_json, event_date, 1, ?, ?, thumb, CASE WHEN thumb IS NULL THEN 0 ELSE 1 END, id FROM diagrams WHERE id = ?`,
+  ).bind(id, user.id, t, t, d.id).run();
+  return json({ id });
+});
+
+// ---- ready-made setups: managers save them, everyone can start from one
+interface SetupRow { id: string; name: string; location_id: string; updated_at: number; seats: number; has_thumb: number }
+const setupSummary = (r: SetupRow) => ({ id: r.id, name: r.name, locationId: r.location_id, seats: r.seats, thumb: r.has_thumb ? r.updated_at : 0 });
+
+route('GET', '/api/setups', async (req, env) => {
+  await requireUser(req, env);
+  const { results } = await env.DB.prepare(`SELECT id, name, location_id, updated_at, seats, thumb IS NOT NULL AS has_thumb FROM setups ORDER BY name COLLATE NOCASE`).all<SetupRow>();
+  return json({ setups: results.map(setupSummary) });
+});
+
+route('GET', '/api/setups/:id', async (req, env, p) => {
+  await requireUser(req, env);
+  const r = await env.DB.prepare(`SELECT name, location_id, event_json, doc_json FROM setups WHERE id = ?`).bind(p.id).first<{ name: string; location_id: string; event_json: string; doc_json: string }>();
+  if (!r) throw new HttpError(404, 'That ready-made setup was removed.');
+  return json({ name: r.name, locationId: r.location_id, event: JSON.parse(r.event_json), doc: JSON.parse(r.doc_json) });
+});
+
+route('POST', '/api/setups', async (req, env) => {
+  const user = await requireUser(req, env);
+  requireManager(user);
+  const b = await body<{ diagramId?: string; name?: string; replace?: boolean }>(req);
+  const d = await ownDiagram(env, user, String(b.diagramId ?? ''));
+  const name = cleanName(b.name, d.name);
+  const doc = JSON.parse(d.doc_json) as DiagramDoc;
+  if (!doc.items.length) throw new HttpError(400, 'Add some furniture first.');
+  const old = await env.DB.prepare(`SELECT id FROM setups WHERE location_id = ? AND name = ? COLLATE NOCASE`).bind(d.location_id, name).first<{ id: string }>();
+  if (old && !b.replace) throw new HttpError(409, `This room already has a setup called “${name}”.`, { exists: true });
+  delete doc.tapes; // measuring lines belong to one diagram
+  const defs = new Map((await loadResources(env, d.location_id)).map((r) => [r.id, r]));
+  const seats = countSeats(doc.items, (id) => defs.get(id) ?? doc.resourceSnapshots[id]);
+  // the date and times are different every time; the ministry and the notes for the crew are not
+  const was = JSON.parse(d.event_json) as Partial<EventInfo>;
+  const event = { ...emptyEvent(), ministry: was.ministry ?? '', notes: was.notes ?? '' };
+  const t = now();
+  const row = await env.DB.prepare(
+    `INSERT INTO setups (id, name, location_id, event_json, doc_json, seats, thumb, created_by, created_at, updated_at)
+     SELECT ?, ?, location_id, ?, ?, ?, thumb, ?, ?, ? FROM diagrams WHERE id = ?
+     ON CONFLICT(location_id, name COLLATE NOCASE) DO UPDATE SET name = excluded.name, event_json = excluded.event_json, doc_json = excluded.doc_json, seats = excluded.seats, thumb = excluded.thumb, updated_at = excluded.updated_at
+     RETURNING id, name, location_id, updated_at, seats, thumb IS NOT NULL AS has_thumb`,
+  ).bind(newId(), name, JSON.stringify(event), JSON.stringify(doc), seats, user.id, t, t, d.id).first<SetupRow>();
+  return json({ setup: setupSummary(row!) });
+});
+
+route('PATCH', '/api/setups/:id', async (req, env, p) => {
+  requireManager(await requireUser(req, env));
+  const name = cleanName((await body<{ name?: string }>(req)).name, '');
+  if (!name) throw new HttpError(400, 'Please enter a name.');
+  const cur = await env.DB.prepare(`SELECT location_id FROM setups WHERE id = ?`).bind(p.id).first<{ location_id: string }>();
+  if (!cur) throw new HttpError(404, 'That ready-made setup was removed.');
+  if (await env.DB.prepare(`SELECT 1 FROM setups WHERE location_id = ? AND name = ? COLLATE NOCASE AND id <> ?`).bind(cur.location_id, name, p.id).first())
+    throw new HttpError(409, `This room already has a setup called “${name}”.`);
+  await env.DB.prepare(`UPDATE setups SET name = ? WHERE id = ?`).bind(name, p.id).run();
+  return json({ ok: true });
+});
+
+route('DELETE', '/api/setups/:id', async (req, env, p) => {
+  requireManager(await requireUser(req, env));
+  await env.DB.prepare(`DELETE FROM setups WHERE id = ?`).bind(p.id).run();
+  return json({ ok: true });
+});
+
+const jpeg = (b: ArrayBuffer | number[]) => new Response(new Uint8Array(b as ArrayBuffer), { headers: { 'content-type': 'image/jpeg', 'cache-control': 'private, max-age=31536000, immutable' } });
+
+route('GET', '/api/setups/:id/thumb', async (req, env, p) => {
+  await requireUser(req, env);
+  const row = await env.DB.prepare(`SELECT thumb FROM setups WHERE id = ?`).bind(p.id).first<{ thumb: ArrayBuffer | number[] | null }>();
+  return row?.thumb ? jpeg(row.thumb) : new Response('Not found', { status: 404 });
+});
+
 // ---- Recently Deleted: kept for TRASH_DAYS, then removed for good
 const TRASH_DAYS = 30;
 const TRASH_MS = TRASH_DAYS * 86_400_000;
@@ -696,7 +834,7 @@ route('GET', '/api/trash', async (req, env) => {
   const user = await requireUser(req, env);
   await env.DB.prepare(`DELETE FROM diagrams WHERE deleted_at IS NOT NULL AND deleted_at < ?`).bind(now() - TRASH_MS).run();
   const rows = await env.DB.prepare(
-    `SELECT id, owner_id, name, location_id, '' AS event_json, '' AS doc_json, event_date, version, created_at, updated_at, thumb_version, deleted_at
+    `SELECT id, owner_id, name, location_id, '' AS event_json, '' AS doc_json, event_date, version, created_at, updated_at, thumb_version, share_token, deleted_at
      FROM diagrams WHERE owner_id = ? AND deleted_at IS NOT NULL ORDER BY deleted_at DESC`,
   ).bind(user.id).all<DiagramRow & { deleted_at: number }>();
   return json({ diagrams: rows.results.map((r) => ({ ...summary(r), deletedAt: r.deleted_at, expiresAt: r.deleted_at + TRASH_MS })) });
@@ -729,8 +867,7 @@ route('GET', '/api/diagrams/:id/thumb', async (req, env, p) => {
   const user = await requireUser(req, env);
   const row = await env.DB.prepare(`SELECT thumb, owner_id FROM diagrams WHERE id = ?`).bind(p.id).first<{ thumb: ArrayBuffer | number[] | null; owner_id: string }>();
   if (!row || row.owner_id !== user.id || !row.thumb) return new Response('Not found', { status: 404 });
-  const bytes = row.thumb instanceof ArrayBuffer ? new Uint8Array(row.thumb) : new Uint8Array(row.thumb);
-  return new Response(bytes, { headers: { 'content-type': 'image/jpeg', 'cache-control': 'private, max-age=31536000, immutable' } });
+  return jpeg(row.thumb);
 });
 
 route('GET', '/api/files/:a/:b/:c', async (req, env, p) => {
@@ -762,6 +899,7 @@ function serveApp(url: URL): Response {
       'content-type': a.type,
       'cache-control': a.immutable ? 'public, max-age=31536000, immutable' : 'no-cache',
       ...SECURITY_HEADERS,
+      ...(url.pathname.startsWith('/s/') ? { 'x-robots-tag': 'noindex' } : {}), // share links stay out of search engines
     },
   });
 }

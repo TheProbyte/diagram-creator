@@ -10,6 +10,8 @@ import { dayOf, relTime, today } from '../ui/dates';
 import { useKeys } from '../ui/keys';
 import { useSlide } from '../ui/motion';
 import { openReport } from '../ui/ReportDialog';
+import { openShare } from '../ui/ShareDialog';
+import { saveAsSetup, SetupCard, useSetups } from '../ui/setups';
 
 type Sort = 'modified' | 'created' | 'name';
 const campusShort = (name: string) => name.replace(' Campus', '');
@@ -21,6 +23,8 @@ export function Dashboard({ user, onSignOut }: { user: User; onSignOut: () => vo
   const [sort, setSort] = useState<Sort>(() => (localStorage.getItem('np-sort') as Sort) || 'modified');
   const [campus, setCampus] = useState('');
   const [thumbs, setThumbs] = useState<Record<string, { thumbUrl: string | null }>>({});
+  const setups = useSetups();
+  const [allSetups, setAllSetups] = useState(false);
   const search = useRef<HTMLInputElement>(null);
   const cards = useRef<HTMLDivElement>(null);
   useSlide(cards);
@@ -58,6 +62,9 @@ export function Dashboard({ user, onSignOut }: { user: User; onSignOut: () => vo
   // rooms this person uses, latest first
   const myRooms = useMemo(() => [...new Set([...(list ?? [])].sort((a, b) => b.updatedAt - a.updatedAt).map((d) => d.locationId))].filter((id) => ROOMS_BY_ID.has(id)).slice(0, 4), [list]);
 
+  // setups for those rooms come first
+  const mineFirst = useMemo(() => [...setups].sort((a, b) => Number(myRooms.includes(b.locationId)) - Number(myRooms.includes(a.locationId))), [setups, myRooms]);
+
   const rename = async (d: DiagramSummary) => {
     const name = await promptDialog({ title: 'Rename diagram', label: 'Diagram name', value: d.name, confirm: 'Rename' });
     if (!name || name === d.name) return;
@@ -80,6 +87,8 @@ export function Dashboard({ user, onSignOut }: { user: User; onSignOut: () => vo
     { label: 'Rename', icon: 'edit', onSelect: () => rename(d) },
     { label: 'Duplicate', icon: 'copy', onSelect: () => duplicate(d) },
     { label: 'Download or print', icon: 'download', onSelect: () => navigate(`/d/${d.id}?export=1`) },
+    { label: 'Share a link…', icon: 'share', note: d.shared ? 'on' : undefined, onSelect: () => openShare(d) },
+    ...(user.role === 'manager' ? [{ label: 'Save as a ready-made setup…', icon: 'bookmark' as const, onSelect: () => saveAsSetup(d.id, d.name, d.locationId) }] : []),
     { label: 'New diagram in this room', icon: 'plus', onSelect: () => navigate(`/new/${d.locationId}`) },
     'divider',
     { label: 'Delete', icon: 'trash', danger: true, onSelect: () => remove(d) },
@@ -107,7 +116,7 @@ export function Dashboard({ user, onSignOut }: { user: User; onSignOut: () => vo
             <button className="icon-btn" aria-label="Diagram options" onClick={(e) => { e.stopPropagation(); menuUnder(e.currentTarget, itemsFor(d), 'right'); }}><Icon name="moreV" /></button>
           </div>
           <div className="card-meta">{room ? `${campusShort(room.campusName)} · ${roomLabel(d.locationId)}` : 'Unknown room'}</div>
-          <div className="card-meta muted small">Edited {relTime(d.updatedAt)}</div>
+          <div className="card-meta muted small">Edited {relTime(d.updatedAt)}{d.shared && <span className="is-shared" title="There is a link other people can open"> · <Icon name="link" size={13} /> Shared</span>}</div>
         </div>
       </article>
     );
@@ -129,9 +138,9 @@ export function Dashboard({ user, onSignOut }: { user: User; onSignOut: () => vo
           </div>
         </div>
 
-        {total > 0 && <>
-          <section className="quick" aria-label="Start again in a room you use">
-            <h2>Start in a room you use</h2>
+        {(total > 0 || setups.length > 0) && (
+          <section className="quick" aria-label="Quick start">
+            {total > 0 && <><h2>Start in a room you use</h2>
             <div className="quick-rooms">
               {myRooms.map((id) => {
                 const room = ROOMS_BY_ID.get(id)!;
@@ -150,8 +159,17 @@ export function Dashboard({ user, onSignOut }: { user: User; onSignOut: () => vo
                 );
               })}
               <button className="quick-room all" onClick={() => navigate('/new')}><span className="quick-pic"><Icon name="building" size={20} /></span><span className="quick-text"><b>All rooms</b></span></button>
-            </div>
+            </div></>}
+            {setups.length > 0 && <>
+              <h2>{total > 0 ? 'Or from a ready-made setup' : 'Start from a ready-made setup'}</h2>
+              <div className="quick-rooms">
+                {(allSetups ? mineFirst : mineFirst.slice(0, 5)).map((s) => <SetupCard key={s.id} setup={s} user={user} showRoom />)}
+                {!allSetups && setups.length > 5 && <button className="quick-room all" onClick={() => setAllSetups(true)}><span className="quick-pic"><Icon name="bookmark" size={20} /></span><span className="quick-text"><b>All {setups.length} setups</b></span></button>}
+              </div>
+            </>}
           </section>
+        )}
+        {total > 0 && <>
 
           <div className="filters">
             {campuses.length > 1 && (

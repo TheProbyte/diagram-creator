@@ -15,7 +15,7 @@ Live (preview): https://northpointe-room-setups.latentdiffusionofficial.workers.
 | **Cloudflare R2** | Floor plan images (`static-maps/…` from the `maps/` folder, and `maps/<room>/…` uploaded by managers) |
 | **React + TypeScript + Vite** (`src/client/`) | Dashboard, room picker, editor |
 | **Canvas editor** (`src/client/editor/`) | Plain HTML canvas, no canvas library. `engine.ts` = drawing + mouse/touch, `store.ts` = data + undo/redo, `snapping.ts`, `render.ts` (shared by editor, export and thumbnails), `sheet.ts` (PNG setup sheet) |
-| **Shared** (`src/shared/`) | Types, room catalog (`locations.ts`), starter furniture (`defaultResources.ts`), geometry/collisions/inventory (`geometry.ts`) |
+| **Shared** (`src/shared/`) | Types, room catalog (`locations.ts`), starter furniture (`defaultResources.ts`), geometry/collisions/inventory (`geometry.ts`), rows and area filling (`rows.ts`, `fill.ts`), table spacing (`spacing.ts`) |
 
 Units: positions are stored in **original map pixels**; furniture sizes in **feet**.
 Each room has a `pxPerFoot` scale that managers calibrate. Zoom, screen size and
@@ -88,6 +88,24 @@ in `MANAGER_EMAILS` (comma-separated) are always managers.
 The **Report** button (every page) sends a bug, an idea or a wrong measurement.
 Managers read them under **their name → Reports**; a red dot means there are new ones.
 
+### Sharing a diagram
+
+**Share** (in the editor, or a diagram's menu) makes a link with a long random
+address, `/s/<token>`. Anyone who has it can see the latest version of that diagram,
+its event details and notes, and download the setup sheet, **without signing in**.
+The owner chooses whether people may also make their own copy; a copy belongs to
+whoever made it (they sign in for that) and never changes the original. **Stop
+sharing** kills the link; so does deleting the diagram. Manager-only map areas and
+email addresses are never sent to someone looking at a link.
+
+### Ready-made setups
+
+A manager opens a diagram → **Share → Save as a ready-made setup** (or the
+diagram's menu on My Diagrams). It is offered to everyone on My Diagrams and when
+they open that room empty. It is its own copy: later changes to the diagram don't
+change it. Saving again with the same name replaces it. Managers rename or remove
+setups from the three dots on their card.
+
 ## Rooms and maps
 
 - **Add a map:** put the original PNG in `maps/` (don't resize it), set the room's
@@ -105,6 +123,18 @@ Managers read them under **their name → Reports**; a red dot means there are n
   color, quantity, etc. for that room only. **Add New Resource** creates one;
   select several pieces → **Save as room resource** makes a prebuilt
   arrangement (like a table with chairs) that counts each piece against inventory.
+
+## Filling an area and walking space
+
+**Fill area** (A): drag a box on the floor and it fills with as many chairs or
+tables as fit, live, going around furniture and off-limits areas. **Spacing** (G)
+marks tables that are too close, with the distance; it never prints on the setup sheet.
+
+Distances are in `src/shared/spacing.ts`: `ARM_SPAN` (5′7″, table edge to table edge)
+and `WHEELCHAIR` (6′6″: a 3 ft path between two seated people). Tables within
+6 inches of each other count as pushed together on purpose. Only tables are
+compared: walls and doors are part of the map picture, so to keep a doorway clear a
+manager marks it as a restricted area.
 
 ## New diagrams
 

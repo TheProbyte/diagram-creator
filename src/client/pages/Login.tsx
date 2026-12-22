@@ -3,7 +3,7 @@ import type { User } from '../../shared/types';
 import { api } from '../api';
 import { Logo } from '../ui/Logo';
 
-export function LoginPage({ onSignedIn, hasSharedWork }: { onSignedIn: (u: User) => void; hasSharedWork?: boolean }) {
+export function LoginPage({ onSignedIn, hasSharedWork, why, onBack }: { onSignedIn: (u: User) => void; hasSharedWork?: boolean; why?: string; onBack?: () => void }) {
   const [email, setEmail] = useState('');
   const [name, setName] = useState('');
   const [remember, setRemember] = useState(true);
@@ -53,7 +53,7 @@ export function LoginPage({ onSignedIn, hasSharedWork }: { onSignedIn: (u: User)
         <Logo size={44} />
         <h1>Room Setups</h1>
         <p className="muted">
-          {hasSharedWork ? 'Everyone has their own account now. Sign in here and the diagrams you already made will move to yours.' : 'Create and download setup diagrams for Northpointe rooms.'}
+          {why ?? (hasSharedWork ? 'Everyone has their own account now. Sign in here and the diagrams you already made will move to yours.' : 'Create and download setup diagrams for Northpointe rooms.')}
         </p>
         <label className="field">
           <span className="field-label">Northpointe email</span>
@@ -66,6 +66,7 @@ export function LoginPage({ onSignedIn, hasSharedWork }: { onSignedIn: (u: User)
         </label>
         {error && <p className="error-text" role="alert">{error}</p>}
         <button className="btn btn-primary btn-lg btn-block" disabled={busy || !email.trim()}>{busy ? 'Signing in…' : 'Sign in'}</button>
+        {onBack && <button type="button" className="btn btn-ghost btn-back" onClick={onBack}>Go back to the diagram</button>}
       </form>
     </div>
   );

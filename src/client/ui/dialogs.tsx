@@ -70,7 +70,7 @@ export function alertDialog(o: { title: string; message: ReactNode; ok?: string 
   ));
 }
 
-function PromptBody({ o, done }: { o: { title: string; label: string; value?: string; confirm?: string; placeholder?: string }; done: (v: string | null) => void }) {
+function PromptBody({ o, done }: { o: PromptOptions; done: (v: string | null) => void }) {
   const [v, setV] = useState(o.value ?? '');
   const ref = useRef<HTMLInputElement>(null);
   useEffect(() => { ref.current?.select(); }, []);
@@ -80,6 +80,7 @@ function PromptBody({ o, done }: { o: { title: string; label: string; value?: st
         <button className="btn" onClick={() => done(null)}>Cancel</button>
         <button className="btn btn-primary" disabled={!v.trim()} onClick={() => done(v.trim())}>{o.confirm ?? 'Save'}</button>
       </>}>
+      {o.message && <p className="muted small" style={{ marginTop: 0 }}>{o.message}</p>}
       <label className="field">
         <span>{o.label}</span>
         <input ref={ref} className="input" value={v} placeholder={o.placeholder} autoFocus onChange={(e) => setV(e.target.value)}
@@ -89,7 +90,8 @@ function PromptBody({ o, done }: { o: { title: string; label: string; value?: st
   );
 }
 
-export function promptDialog(o: { title: string; label: string; value?: string; confirm?: string; placeholder?: string }): Promise<string | null> {
+interface PromptOptions { title: string; label: string; value?: string; confirm?: string; placeholder?: string; message?: string }
+export function promptDialog(o: PromptOptions): Promise<string | null> {
   return mountDialog<string | null>((done) => <PromptBody o={o} done={done} />);
 }
 

@@ -4,13 +4,15 @@
 import { emptyEvent } from '../../shared/types';
 import type { DiagramDoc, DiagramItem, EventInfo, MapConfig, ResourceDef, RoomData, ShapeItem, Tape, TextItem } from '../../shared/types';
 import {
-  aabbOverlap, checkInventory, countUsage, findConflicts, itemLocalSize, itemPolys, polyAABB, rectPoly, rotatePt, unionAABB,
+  aabbOverlap, checkInventory, countUsage, findConflicts, itemLocalSize, itemPolys, polyAABB, polysOverlap, rectPoly, rotatePt, unionAABB,
   type AABB, type ResourceLookup,
 } from '../../shared/geometry';
+import { fillArea, type FillOptions } from '../../shared/fill';
 import type { RowLayout } from '../../shared/rows';
+import { ARM_SPAN, hasTable, tableNear, tablePieces, tightSpots, WHEELCHAIR, type TightSpot } from '../../shared/spacing';
 import { measureText } from './render';
 
-export type Tool = 'select' | 'pan' | 'measure';
+export type Tool = 'select' | 'pan' | 'measure' | 'fill';
 export type Mode = 'normal' | 'resourceEdit' | 'mapEdit';
 export type SaveState = 'saved' | 'saving' | 'dirty' | 'error' | 'offline' | 'conflict';
 
@@ -26,6 +28,7 @@ export interface MapDraft {
   measuring: null | { a?: { x: number; y: number }; b?: { x: number; y: number } };
 }
 
+export const MAX_FILL = 600;
 export const uid = () => (crypto.randomUUID ? crypto.randomUUID() : Math.random().toString(36).slice(2) + Date.now().toString(36));
 
 export class EditorStore {
@@ -59,6 +62,17 @@ export class EditorStore {
   resourceOriginal: ResourceDef | null = null;
   resourceIsNew = false;
   mapDraft: MapDraft | null = null;
+
+  // "Fill an area": the box drawn on the floor, and what would go in it
+  fillBox: AABB | null = null;
+  fillPreview: DiagramItem[] = [];
+  fillText = '';
+  fillDragging = false;
+
+  /** Point out tables that are too close together. */
+  checkSpace = remembered('np-check-space') === '1';
+  /** Feet to keep between tables. */
+  tableSpace = remembered('np-table-space') === 'wide' ? WHEELCHAIR : ARM_SPAN;
 
   private past: { items: DiagramItem[]; tapes: Tape[] }[] = [];
   private future: { items: DiagramItem[]; tapes: Tape[] }[] = [];
@@ -163,7 +177,8 @@ export class EditorStore {
     }
     this.lastCoalesce = { key: opts.coalesce ?? '', t };
     this.future = [];
-    if (next !== this.items && this.tool === 'measure') this.tool = 'select'; // back to moving things
+    if (next !== this.items && (this.tool === 'measure' || this.tool === 'fill')) this.tool = 'select'; // back to moving things
+    if (this.tool !== 'fill') this.clearFill();
     this.items = next;
     if (opts.tapes) this.tapes = opts.tapes;
     this.transient = null;
@@ -228,7 +243,7 @@ export class EditorStore {
     const next = this.expandGroups(ids);
     if (next.length === this.selection.length && next.every((id, i) => id === this.selection[i])) return;
     if (this.mode === 'resourceEdit') return; // locked while editing a resource
-    if (next.length && this.tool === 'measure') this.tool = 'select'; // picked something up: done measuring
+    if (next.length && (this.tool === 'measure' || this.tool === 'fill')) { this.tool = 'select'; this.clearFill(); } // picked something up: done measuring
     this.selection = next;
     this.frame = this.computeFrame();
     this.emit();
@@ -259,8 +274,9 @@ export class EditorStore {
   }
 
   setTool(tool: Tool) {
-    if (tool === 'measure') this.select([]);
+    if (tool === 'measure' || tool === 'fill') this.select([]);
     this.tool = tool;
+    this.clearFill();
     this.emit();
   }
 
@@ -380,6 +396,63 @@ export class EditorStore {
     this.frame = this.computeFrame();
     this.emit();
     return true;
+  }
+
+  // ---------------------------------------------------------------- filling an area
+  private clearFill() { this.fillBox = null; this.fillPreview = []; }
+
+  /** What fits in the box: skips anything already there, areas that are off limits, and spots outside the room. */
+  planFill(resourceId: string, o: Pick<FillOptions, 'aisles' | 'aisleWidth' | 'turn'> & { gap: { x: number; y: number } }): { items: DiagramItem[]; skipped: number } {
+    const b = this.fillBox, def = this.lookup(resourceId), ppf = this.ppf;
+    if (!b || !def) return { items: [], skipped: 0 };
+    const spots = fillArea({ ...o, w: (b.maxX - b.minX) / ppf, h: (b.maxY - b.minY) / ppf, itemW: def.width, itemH: def.height, gapX: o.gap.x, gapY: o.gap.y });
+    const cx = (b.minX + b.maxX) / 2, cy = (b.minY + b.maxY) / 2;
+    const all: DiagramItem[] = spots.map((s) => ({ id: uid(), type: 'resource', resourceId, x: cx + s.x * ppf, y: cy + s.y * ppf, rotation: norm(s.rotation) }));
+    if (all.length > MAX_FILL) return { items: all, skipped: 0 };
+
+    // things in the way. A shape drawn around the whole box is a background, not an obstacle.
+    const inWay = this.items.filter((i) => {
+      if (i.type === 'text' || (i.type === 'shape' && i.shape === 'line')) return false;
+      const a = this.aabb(i);
+      return aabbOverlap(a, b, 0) && !(i.type === 'shape' && a.minX <= b.minX && a.minY <= b.minY && a.maxX >= b.maxX && a.maxY >= b.maxY);
+    }).map((i) => ({ box: this.aabb(i), polys: this.polys(i) }));
+    const tables = hasTable(def, this.lookup) ? tablePieces(this.items, this.lookup, ppf) : [];
+    const offLimits = findConflicts({ items: all, lookup: this.lookup, ppf, zones: this.map.zones, bounds: this.map.imgW ? this.bounds : null });
+    const items = all.filter((i) => {
+      if (offLimits.has(i.id)) return false;
+      const polys = this.polys(i), box = polyAABB(polys);
+      if (inWay.some((o) => aabbOverlap(o.box, box) && o.polys.some((p) => polys.some((q) => polysOverlap(p, q))))) return false;
+      return !tables.length || !tablePieces([i], this.lookup, ppf).some((t) => tableNear(t, tables, this.tableSpace, ppf));
+    });
+    return { items, skipped: all.length - items.length };
+  }
+
+  /** Put the planned furniture in the room, as one group. */
+  placeFill(): boolean {
+    const fresh = this.fillPreview;
+    const msg = checkInventory(fresh.flatMap((i) => (i.type === 'resource' ? [i.resourceId] : [])), this.items, this.lookup);
+    if (msg) { this.onMessage(msg); return false; }
+    const groupId = fresh.length > 1 ? uid() : undefined;
+    this.commit([...this.items, ...fresh.map((i) => ({ ...i, groupId }))]);
+    this.selection = fresh.map((i) => i.id);
+    this.frame = this.computeFrame();
+    this.emit();
+    return true;
+  }
+
+  // ---------------------------------------------------------------- walking space
+  setCheckSpace(on: boolean) { this.checkSpace = on; remember('np-check-space', on ? '1' : ''); this.emit(); }
+  setTableSpace(feet: number) { this.tableSpace = feet; remember('np-table-space', feet === WHEELCHAIR ? 'wide' : ''); this.emit(); }
+
+  private tight: { items: DiagramItem[]; ppf: number; space: number; rev: number; spots: TightSpot[] } | null = null;
+  /** Places where tables are too close, for what is on screen right now (also mid-drag). */
+  get tightSpots(): TightSpot[] {
+    if (!this.checkSpace) return [];
+    const items = this.liveItems, t = this.tight;
+    if (t && t.items === items && t.ppf === this.ppf && t.space === this.tableSpace && t.rev === this.rev) return t.spots;
+    const spots = tightSpots(items, this.lookup, this.ppf, this.tableSpace);
+    this.tight = { items, ppf: this.ppf, space: this.tableSpace, rev: this.rev, spots };
+    return spots;
   }
 
   /** Center for a w×h block: as near the middle of the view as possible while touching the least. */
@@ -618,3 +691,7 @@ export class EditorStore {
 }
 
 export const norm = (d: number) => ((Math.round(d * 100) / 100) % 360 + 360) % 360;
+
+/** Small choices kept in this browser. */
+const remembered = (k: string) => { try { return localStorage.getItem(k); } catch { return null; } };
+const remember = (k: string, v: string) => { try { localStorage.setItem(k, v); } catch { /* private window */ } };

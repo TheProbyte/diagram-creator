@@ -12,6 +12,8 @@ import { norm, uid, type EditorStore, type Frame } from './store';
 type Pt = { x: number; y: number };
 /** How close (screen px) a tape end must be to a wall, piece or other tape to grab it. */
 const TAPE_SNAP = 9;
+/** Color for tables that are too close together. */
+const TIGHT = '#d9480f';
 
 type Dir = 'n' | 's' | 'e' | 'w' | 'ne' | 'nw' | 'se' | 'sw';
 type Handle =
@@ -35,6 +37,8 @@ type Interaction =
   | { kind: 'zoneResize'; zoneId: string; dir: Dir; zone0: RestrictedZone }
   | { kind: 'tapeMove'; from: Tape; start: Pt; moved: boolean; last: Pt }
   | { kind: 'tape'; id: string; isNew: boolean; moved: boolean; start: Pt; fixed: Pt; last: Pt }
+  | { kind: 'fill'; fixed: Pt; start: Pt; was: AABB | null }
+  | { kind: 'fillMove'; from: Pt; was: AABB }
   | { kind: 'pinch' };
 
 const DIRS: [Dir, number, number][] = [['nw', -1, -1], ['n', 0, -1], ['ne', 1, -1], ['e', 1, 0], ['se', 1, 1], ['s', 0, 1], ['sw', -1, 1], ['w', -1, 0]];
@@ -436,6 +440,15 @@ export class CanvasEngine {
       return;
     }
 
+    if (s.tool === 'fill') {
+      const w = this.toWorld(p.x, p.y), b = s.fillBox, r = (touch ? 24 : 12) / this.scale;
+      const corner = b && [b.minX, b.maxX].flatMap((x) => [b.minY, b.maxY].map((y) => ({ x, y }))).find((c) => Math.hypot(c.x - w.x, c.y - w.y) < r);
+      if (b && corner) this.it = { kind: 'fill', fixed: { x: corner.x === b.minX ? b.maxX : b.minX, y: corner.y === b.minY ? b.maxY : b.minY }, start: p, was: b };
+      else if (b && w.x > b.minX && w.x < b.maxX && w.y > b.minY && w.y < b.maxY) this.it = { kind: 'fillMove', from: w, was: b };
+      else this.it = { kind: 'fill', fixed: this.inRoom(w), start: p, was: b };
+      return;
+    }
+
     // a finished measurement can be picked up by its label, even when furniture is underneath
     const label = s.mode === 'normal' && this.hitTapeLabel(p);
     if (label) { s.select([]); this.it = { kind: 'tapeMove', from: label, start: p, moved: false, last: p }; return; }
@@ -566,6 +579,22 @@ export class CanvasEngine {
         s.requestDraw();
         break;
       }
+      case 'fill': {
+        if (!s.fillDragging && Math.hypot(p.x - cur.start.x, p.y - cur.start.y) < 6) break;
+        const w = this.inRoom(this.toWorld(p.x, p.y)), f = cur.fixed;
+        s.fillDragging = true;
+        s.fillBox = { minX: Math.min(f.x, w.x), minY: Math.min(f.y, w.y), maxX: Math.max(f.x, w.x), maxY: Math.max(f.y, w.y) };
+        s.requestDraw();
+        break;
+      }
+      case 'fillMove': {
+        const w = this.toWorld(p.x, p.y), b = cur.was, k = s.bounds, stay = (d: number, lo: number, hi: number) => Math.min(Math.max(d, lo), hi);
+        const dx = stay(w.x - cur.from.x, k.minX - b.minX, k.maxX - b.maxX), dy = stay(w.y - cur.from.y, k.minY - b.minY, k.maxY - b.maxY);
+        s.fillDragging = true;
+        s.fillBox = { minX: b.minX + dx, minY: b.minY + dy, maxX: b.maxX + dx, maxY: b.maxY + dy };
+        s.requestDraw();
+        break;
+      }
       case 'tape': this.doTape(p, e); break;
       case 'tapeMove': this.doTapeMove(p, e); break;
       case 'move': this.doMove(p, e); break;
@@ -635,6 +664,11 @@ export class CanvasEngine {
       case 'tapeMove':
         this.finishTape();
         break;
+      case 'fill':
+      case 'fillMove':
+        s.fillDragging = false;
+        s.emit();
+        break;
       case 'move':
       case 'rotate':
       case 'resize':
@@ -673,12 +707,22 @@ export class CanvasEngine {
       this.store.frame = this.store.computeFrame();
       this.store.recomputeConflicts();
     }
+    if (it.kind === 'fill' || it.kind === 'fillMove') {
+      this.store.fillDragging = false;
+      this.store.fillBox = it.was;
+      this.store.requestDraw();
+    }
     this.guides = [];
     this.measures = [];
     this.tape = null;
     this.rotLabel = null;
     this.it = { kind: 'none' };
     this.schedule();
+  }
+
+  private inRoom(w: Pt): Pt {
+    const b = this.store.bounds;
+    return { x: Math.min(b.maxX, Math.max(b.minX, w.x)), y: Math.min(b.maxY, Math.max(b.minY, w.y)) };
   }
 
   private unlockedSelection() { return this.store.selectedItems.filter((i) => !i.locked).map((i) => i.id); }
@@ -841,6 +885,64 @@ export class CanvasEngine {
 
   private hitTapeX(p: Pt, touch: boolean) {
     return this.tapeButtons.find((b) => Math.hypot(b.x - p.x, b.y - p.y) < (touch ? 20 : 12))?.id;
+  }
+
+  /** The box being filled, with its size on top and grips in the corners. */
+  private drawFill(ctx: CanvasRenderingContext2D) {
+    const s = this.store, b = s.fillBox;
+    if (!b || s.tool !== 'fill' || s.mode !== 'normal') return;
+    const a = this.toScreen(b.minX, b.minY), z = this.toScreen(b.maxX, b.maxY);
+    ctx.fillStyle = 'rgba(47,124,246,0.07)';
+    ctx.fillRect(a.x, a.y, z.x - a.x, z.y - a.y);
+    ctx.strokeStyle = '#2f7cf6';
+    ctx.lineWidth = 2;
+    ctx.setLineDash([7, 5]);
+    ctx.strokeRect(a.x, a.y, z.x - a.x, z.y - a.y);
+    ctx.setLineDash([]);
+    ctx.fillStyle = '#fff';
+    for (const x of [a.x, z.x]) for (const y of [a.y, z.y]) { ctx.beginPath(); ctx.arc(x, y, 6, 0, Math.PI * 2); ctx.fill(); ctx.stroke(); }
+    const size = `${fmtFeet((b.maxX - b.minX) / s.ppf)} × ${fmtFeet((b.maxY - b.minY) / s.ppf)}`;
+    this.pill(ctx, s.fillText ? `${s.fillText} · ${size}` : size, (a.x + z.x) / 2, a.y > 46 ? a.y - 22 : a.y + 22, '#2f7cf6', 14);
+  }
+
+  /** Gaps between tables that are too small to walk through. Never part of the setup sheet. */
+  private drawTight(ctx: CanvasRenderingContext2D) {
+    const s = this.store;
+    if (s.mode !== 'normal') return;
+    const spots = s.tightSpots;
+    ctx.lineCap = 'round';
+    for (const t of spots) {
+      const a = this.toScreen(t.a.x, t.a.y), b = this.toScreen(t.b.x, t.b.y);
+      for (const [w, c] of [[7, 'rgba(255,255,255,0.9)'], [4, TIGHT]] as [number, string][]) {
+        ctx.strokeStyle = c;
+        ctx.lineWidth = w;
+        ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+      }
+    }
+    ctx.lineCap = 'butt';
+    for (const t of spots) {
+      const a = this.toScreen(t.a.x, t.a.y), b = this.toScreen(t.b.x, t.b.y);
+      // zoomed far out with a full room, the numbers would cover everything
+      if (spots.length > 12 && Math.hypot(a.x - b.x, a.y - b.y) < 24) continue;
+      this.pill(ctx, fmtFeet(t.feet), (a.x + b.x) / 2, (a.y + b.y) / 2, TIGHT, 12);
+    }
+  }
+
+  /** A small colored label centered on a point, kept on screen. */
+  private pill(ctx: CanvasRenderingContext2D, text: string, x: number, y: number, color: string, px: number) {
+    ctx.font = `700 ${px}px ${FONT}`;
+    const w = ctx.measureText(text).width + px, h = px + 9;
+    const cx = Math.min(Math.max(x, w / 2 + 6), this.vw - w / 2 - 6);
+    ctx.fillStyle = color;
+    ctx.strokeStyle = 'rgba(255,255,255,0.9)';
+    ctx.lineWidth = 1.5;
+    roundRect(ctx, cx - w / 2, y - h / 2, w, h, h / 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#fff';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(text, cx, y + 1);
   }
 
   private drawTapes(ctx: CanvasRenderingContext2D) {
@@ -1056,6 +1158,11 @@ export class CanvasEngine {
     } else if (this.store.mode === 'normal' && this.hitTapeX({ x: sx, y: sy }, false)) cursor = 'pointer';
     else if (this.store.mode === 'normal' && this.hitTapeLabel({ x: sx, y: sy })) cursor = 'move';
     else if (this.store.tool === 'measure') cursor = 'crosshair';
+    else if (this.store.tool === 'fill') {
+      const b = this.store.fillBox, w = this.toWorld(sx, sy), r = 12 / this.scale;
+      const nx = b && (Math.abs(w.x - b.minX) < r ? 'w' : Math.abs(w.x - b.maxX) < r ? 'e' : ''), ny = b && (Math.abs(w.y - b.minY) < r ? 'n' : Math.abs(w.y - b.maxY) < r ? 's' : '');
+      cursor = nx && ny ? CURSORS[(ny + nx) as Dir] : b && w.x > b.minX && w.x < b.maxX && w.y > b.minY && w.y < b.maxY ? 'move' : 'crosshair';
+    }
     else if (h) {
       cursor = h.kind === 'rotate' ? 'grab' : h.kind === 'resize' ? rotatedCursor(h.dir, this.store.frame?.angle ?? 0) : 'crosshair';
     } else {
@@ -1069,7 +1176,7 @@ export class CanvasEngine {
 
   private updateCursor() {
     const it = this.it;
-    this.canvas.style.cursor = it.kind === 'pan' ? 'grabbing' : this.spaceDown || this.store.tool === 'pan' ? 'grab' : this.store.tool === 'measure' ? 'crosshair' : 'default';
+    this.canvas.style.cursor = it.kind === 'pan' ? 'grabbing' : this.spaceDown || this.store.tool === 'pan' ? 'grab' : this.store.tool === 'measure' || this.store.tool === 'fill' ? 'crosshair' : 'default';
   }
 
   // ------------------------------------------------------------------ drawing
@@ -1150,6 +1257,11 @@ export class CanvasEngine {
       if (grow !== 1) ctx.restore();
     }
     ctx.globalAlpha = 1;
+    if (s.fillPreview.length && s.mode === 'normal') {
+      ctx.globalAlpha = 0.72;
+      for (const it of s.fillPreview) if (aabbOverlap(polyAABB(this.polys(it)), view)) drawItem(ctx, it, s.lookup, s.ppf, { scale: this.scale });
+      ctx.globalAlpha = 1;
+    }
 
     if (mapEdit) this.drawMapEditOverlay(ctx);
 
@@ -1171,7 +1283,9 @@ export class CanvasEngine {
     }
     this.drawPulse(ctx);
     this.drawRotLabel(ctx);
+    this.drawTight(ctx);
     this.drawTapes(ctx);
+    this.drawFill(ctx);
     this.overlayListener?.(this.selectionBox());
   }
 

@@ -47,6 +47,9 @@ function AddSection({ store, ctl }: { store: EditorStore; ctl: EditorController 
         <button className="btn add-btn" title="Add rows of chairs or tables, evenly spaced (W)" onClick={() => ctl.makeRows()}>
           <Icon name="rows" size={18} /> Rows
         </button>
+        <button className={`btn add-btn ${store.tool === 'fill' ? 'active' : ''}`} aria-pressed={store.tool === 'fill'} title="Draw a box on the floor and fill it with chairs or tables (A)" onClick={() => ctl.fillArea()}>
+          <Icon name="fill" size={18} /> Fill area
+        </button>
       </div>
     </section>
   );
@@ -273,6 +276,7 @@ function ResourceGrid({ store, ctl, isManager }: { store: EditorStore; ctl: Edit
                 showMenu(e.clientX, e.clientY, [
                   { label: 'Add to the room', icon: 'plus', disabled: avail <= 0, onSelect: () => ctl.addResource(r.id) },
                   { label: 'Make rows of these…', icon: 'rows', disabled: avail <= 0, onSelect: () => ctl.makeRows(r.id) },
+                  { label: 'Fill an area with these…', icon: 'fill', disabled: avail <= 0, onSelect: () => ctl.fillArea(r.id) },
                   { label: 'Select all of these', icon: 'pointer', disabled: !mine(r.id).length, onSelect: () => store.select(mine(r.id)) },
                   'divider',
                   ...(isManager ? [{ label: 'Change this item for the room…', icon: 'sliders' as const, onSelect: () => ctl.startResourceEdit(r.id) }] : []),
