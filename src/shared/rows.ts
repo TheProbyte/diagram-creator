@@ -7,8 +7,10 @@ export interface RowSplit { left: number; middle: number; right: number }
 
 export interface RowOptions {
   rows: number;
+  /** Rows in the side sections, when that differs from the middle. All sections start level at the front. */
+  sideRows?: number;
   split: RowSplit; // pieces per row in each section; aisles go between the non-empty ones
-  /** Pieces left out of the back row, for totals that don't divide evenly. */
+  /** Pieces left out at the back, for totals that don't divide evenly. */
   short?: number;
   aisleWidth: number;
   /** Degrees the side sections turn toward the front. 0 = straight rows. */
@@ -40,16 +42,19 @@ export function splitRow(perRow: number, aisles: Aisles): RowSplit {
 
 export const rowSize = (s: RowSplit) => s.left + s.middle + s.right;
 
-interface Spot { x: number; y: number; rotation: number; row: number; fromCenter: number }
+export const pieceCount = (s: RowSplit, rows: number, sideRows = rows) => s.middle * rows + (s.left + s.right) * sideRows;
+
+interface Spot { x: number; y: number; rotation: number; fromBack: number; fromCenter: number }
 
 export function rowLayout(o: RowOptions): RowLayout {
   const pitchX = o.itemW + o.gapX, pitchY = o.itemH + o.gapY;
   const { left, middle, right } = o.split;
+  const sideRows = o.sideRows ?? o.rows;
   const out: Spot[] = [];
 
   for (let r = 0; r < o.rows; r++) for (let i = 0; i < middle; i++) {
     const x = (i - (middle - 1) / 2) * pitchX;
-    out.push({ x, y: r * pitchY, rotation: 0, row: r, fromCenter: Math.abs(x) });
+    out.push({ x, y: r * pitchY, rotation: 0, fromBack: o.rows - 1 - r, fromCenter: Math.abs(x) });
   }
   const edge = middle ? (middle * o.itemW + (middle - 1) * o.gapX) / 2 + o.aisleWidth : o.aisleWidth / 2;
 
@@ -58,12 +63,12 @@ export function rowLayout(o: RowOptions): RowLayout {
     const deg = -dir * (o.angle ?? 0);
     const cos = Math.cos((deg * Math.PI) / 180);
     const spots: Spot[] = [];
-    for (let r = 0; r < o.rows; r++) {
+    for (let r = 0; r < sideRows; r++) {
       // Straight aisle: each angled row drops straight back, just far enough to keep the same gap between rows.
       const back = o.straightAisle ? { x: 0, y: (r * pitchY) / cos } : rotatePt(0, r * pitchY, deg);
       for (let i = 0; i < count; i++) {
         const along = rotatePt(dir * i * pitchX, 0, deg); // i = 0 sits on the aisle
-        spots.push({ x: along.x + back.x, y: along.y + back.y, rotation: deg, row: r, fromCenter: edge + i * pitchX });
+        spots.push({ x: along.x + back.x, y: along.y + back.y, rotation: deg, fromBack: sideRows - 1 - r, fromCenter: edge + i * pitchX });
       }
     }
     // slide the section out so its closest corner is exactly one aisle away
@@ -74,11 +79,10 @@ export function rowLayout(o: RowOptions): RowLayout {
   side(left, -1);
   side(right, 1);
 
-  // a partly filled back row keeps the pieces nearest the center
+  // each section's back row empties first, starting with the pieces farthest from the center
   let spots = out;
   if (o.short) {
-    const back = out.filter((s) => s.row === o.rows - 1).sort((a, b) => b.fromCenter - a.fromCenter);
-    const drop = new Set(back.slice(0, Math.min(o.short, back.length)));
+    const drop = new Set([...out].sort((a, b) => a.fromBack - b.fromBack || b.fromCenter - a.fromCenter).slice(0, o.short));
     spots = out.filter((s) => !drop.has(s));
   }
   if (!spots.length) return { w: 0, h: 0, spots: [] };

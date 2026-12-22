@@ -2,7 +2,7 @@
 import { useMemo, useState } from 'react';
 import type { ResourceDef } from '../../shared/types';
 import { isChair } from '../../shared/geometry';
-import { rowLayout, rowSize, splitRow, type Aisles, type RowLayout, type RowSplit } from '../../shared/rows';
+import { pieceCount, rowLayout, rowSize, splitRow, type Aisles, type RowLayout, type RowSplit } from '../../shared/rows';
 import { Icon } from '../ui/Icon';
 import { Modal } from '../ui/dialogs';
 import { resourcePreview } from './render';
@@ -27,9 +27,10 @@ export function RowsDialog({ store, onPlace, onClose }: { store: EditorStore; on
   const def = list.find((r) => r.id === id);
   const start = defaultsFor(def);
   const [rows, setRowsRaw] = useState(start.rows);
+  const [sideOnly, setSideOnly] = useState<number | null>(null); // rows on the sides; null = same as the middle
   const [aisles, setAislesRaw] = useState<Aisles>(start.aisles);
   const [split, setSplitRaw] = useState<RowSplit>(splitRow(start.perRow, start.aisles));
-  const [short, setShort] = useState(0); // pieces missing from the back row
+  const [short, setShort] = useState(0); // pieces missing at the back
   const [sides, setSides] = useState<Sides>('straight');
   const [angle, setAngle] = useState(45);
   const [aisleWidth, setAisleWidth] = useState(4);
@@ -39,26 +40,37 @@ export function RowsDialog({ store, onPlace, onClose }: { store: EditorStore; on
   if (!def) return <Modal title="Make rows" onClose={onClose}><p className="dialog-message">This room has no furniture yet.</p></Modal>;
 
   const chair = isChair(def);
+  const totalLabel = chair ? 'Total chairs' : 'Total';
   const perRow = rowSize(split);
-  const total = rows * perRow - short;
+  const sideRows = sideOnly ?? rows;
+  const total = pieceCount(split, rows, sideRows) - short;
 
   // Rows, row size and total always agree: changing the shape gives full rows again,
   // changing the total adds rows and leaves the back one part full if needed.
   const setRows = (n: number) => { setRowsRaw(n); setShort(0); };
   const setSplit = (s: RowSplit) => { setSplitRaw(s); setShort(0); };
-  const setTotal = (t: number) => { const r = Math.ceil(t / perRow); setRowsRaw(r); setShort(r * perRow - t); };
-  const setAisles = (a: Aisles) => { setAislesRaw(a); setSplit(splitRow(Math.max(a + 1, perRow), a)); };
+  const setSideRows = (n: number) => { setSideOnly(n === rows ? null : n); setShort(0); };
+  const setTotal = (t: number) => {
+    const extra = sideRows - rows; // keep the sides that many rows shorter (or longer) than the middle
+    let r = 1;
+    while (pieceCount(split, r, Math.max(1, r + extra)) < t) r++;
+    const side = Math.max(1, r + extra);
+    setRowsRaw(r);
+    setSideOnly(side === r ? null : side);
+    setShort(pieceCount(split, r, side) - t);
+  };
+  const setAisles = (a: Aisles) => { setAislesRaw(a); setSideOnly(null); setSplit(splitRow(Math.max(a + 1, perRow), a)); };
   const pick = (next: string) => {
     const r = list.find((x) => x.id === next);
     if (r && isChair(r) !== chair) {
       const d = defaultsFor(r);
-      setRows(d.rows); setAislesRaw(d.aisles); setSplit(splitRow(d.perRow, d.aisles)); setGap(d.gap);
+      setRows(d.rows); setSideOnly(null); setAislesRaw(d.aisles); setSplit(splitRow(d.perRow, d.aisles)); setGap(d.gap);
     }
     setId(next);
   };
 
   const layout = rowLayout({
-    rows, split, short, aisleWidth, angle: aisles && sides !== 'straight' ? angle : 0, straightAisle: sides === 'aligned',
+    rows, sideRows, split, short, aisleWidth, angle: aisles && sides !== 'straight' ? angle : 0, straightAisle: sides === 'aligned',
     itemW: def.width, itemH: def.height, gapX: gap.x, gapY: gap.y,
   });
   const b = store.bounds;
@@ -89,16 +101,24 @@ export function RowsDialog({ store, onPlace, onClose }: { store: EditorStore; on
               {list.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
             </select>
           </label>
-          <div className="rows-grid three">
-            <Stepper label="Rows" value={rows} min={1} max={60} onChange={setRows} />
-            <Stepper label="In each row" value={perRow} min={aisles + 1} max={60} onChange={(n) => setSplit(splitRow(n, aisles))} />
-            <Stepper label={chair ? 'Total chairs' : 'Total'} value={total} min={1} max={MAX_PIECES} onChange={setTotal} />
-          </div>
           <Choice label="Walking aisles" value={aisles} onChange={setAisles} options={[[0, 'None'], [1, 'Center'], [2, 'Two']]} />
-          {aisles === 2 && (
-            <div className="rows-grid">
-              <Stepper label="Middle, per row" value={split.middle} min={1} max={40} onChange={(middle) => setSplit({ ...split, middle })} />
-              <Stepper label="Each side, per row" value={split.left} min={1} max={20} onChange={(n) => setSplit({ ...split, left: n, right: n })} />
+          {aisles === 2 ? (
+            <div className="rows-table">
+              <span /><span className="field-label">Rows</span><span className="field-label">In each row</span>
+              <b>Middle</b>
+              <Stepper bare label="Middle rows" value={rows} min={1} max={60} onChange={setRows} />
+              <Stepper bare label="Middle, in each row" value={split.middle} min={1} max={40} onChange={(middle) => setSplit({ ...split, middle })} />
+              <b>Each side</b>
+              <Stepper bare label="Side rows" value={sideRows} min={1} max={60} onChange={setSideRows} />
+              <Stepper bare label="Each side, in each row" value={split.left} min={1} max={20} onChange={(n) => setSplit({ ...split, left: n, right: n })} />
+              <b>{totalLabel}</b>
+              <Stepper bare label={totalLabel} value={total} min={1} max={MAX_PIECES} onChange={setTotal} />
+            </div>
+          ) : (
+            <div className="rows-grid three">
+              <Stepper label="Rows" value={rows} min={1} max={60} onChange={setRows} />
+              <Stepper label="In each row" value={perRow} min={aisles + 1} max={60} onChange={(n) => setSplit(splitRow(n, aisles))} />
+              <Stepper label={totalLabel} value={total} min={1} max={MAX_PIECES} onChange={setTotal} />
             </div>
           )}
           {aisles > 0 && (
@@ -178,7 +198,7 @@ function Choice<T extends number | string>({ label, value, options, onChange }: 
   );
 }
 
-function Stepper({ label, value, min, max, step = 1, onChange }: { label: string; value: number; min: number; max: number; step?: number; onChange: (v: number) => void }) {
+function Stepper({ label, bare, value, min, max, step = 1, onChange }: { label: string; bare?: boolean; value: number; min: number; max: number; step?: number; onChange: (v: number) => void }) {
   const [draft, setDraft] = useState<string | null>(null); // what's being typed, even if not valid yet
   const fit = (v: number) => Math.min(max, Math.max(min, step >= 1 ? Math.round(v) : Math.round(v * 100) / 100));
   const type = (t: string) => {
@@ -188,7 +208,7 @@ function Stepper({ label, value, min, max, step = 1, onChange }: { label: string
   };
   return (
     <div className="field">
-      <span className="field-label">{label}</span>
+      {!bare && <span className="field-label">{label}</span>}
       <div className="stepper">
         <button aria-label={`Less: ${label}`} disabled={value <= min} onClick={() => { setDraft(null); onChange(fit(value - step)); }}>−</button>
         <input inputMode="decimal" aria-label={label} value={draft ?? String(value)} onFocus={(e) => e.target.select()} onChange={(e) => type(e.target.value)} onBlur={() => setDraft(null)} />

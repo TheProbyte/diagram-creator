@@ -118,7 +118,7 @@ shadows, font, toolbar/sidebar sizes) is in **`src/client/theme.css`**.
 | Delete / Backspace | Delete |
 | Arrows (Shift = ×10) | Nudge by one map pixel |
 | Shift + drag | Move in a straight line (up/down or side to side) |
-| M | Measuring tape (drag between two points; Shift keeps it straight) |
+| M | Measuring tape (drag between two points; Shift keeps it straight). Measurements stay until removed with their ×, and furniture snaps to their line, ends and middle. They are not printed on the setup sheet |
 | Alt + drag | Drag out a copy (add Shift to keep it in line) |
 | + / − | Bring forward / send backward (past the next overlapping item) |
 | Ctrl/⌘ + / − | Bring to front / send to back |

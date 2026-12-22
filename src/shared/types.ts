@@ -140,10 +140,14 @@ export interface ShapeItem extends BaseItem {
 
 export type DiagramItem = ResourceItem | TextItem | ShapeItem;
 
+/** A measurement left on the diagram, in map px. Furniture snaps to it. Never printed on the setup sheet. */
+export interface Tape { id: string; a: { x: number; y: number }; b: { x: number; y: number } }
+
 export interface DiagramDoc {
   items: DiagramItem[]; // array order = layer order (first = bottom)
   /** Appearance of every resource used, so old diagrams survive resource deletion. */
   resourceSnapshots: Record<string, ResourceDef>;
+  tapes?: Tape[];
   roomConfigVersion?: number;
   /** Original map width when last saved; if a manager replaces the map with a
    *  different resolution, positions are rescaled on open. */

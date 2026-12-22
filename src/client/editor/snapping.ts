@@ -8,6 +8,7 @@
 //  - a snap is rejected if it would push the selection into an object it wasn't touching
 
 import { aabbOverlap, type AABB } from '../../shared/geometry';
+import type { Tape } from '../../shared/types';
 
 export interface Guide { x1: number; y1: number; x2: number; y2: number }
 export interface Measure { x1: number; y1: number; x2: number; y2: number; label: string; own?: boolean }
@@ -21,7 +22,7 @@ const SPACE_PX = 5.5;
 const HYST = 1.6;
 const NEAR_PX = 420; // how far (screen px) other objects can be and still count
 
-export function snapMove(box: AABB, others: AABB[], scale: number, ppf: number, memo: SnapMemo, only?: 'x' | 'y', safeGapFt = 0.25): SnapResult {
+export function snapMove(box: AABB, others: AABB[], scale: number, ppf: number, memo: SnapMemo, only?: 'x' | 'y', tapes: Tape[] = [], safeGapFt = 0.25): SnapResult {
   const T = ALIGN_PX / scale;
   const Ts = SPACE_PX / scale;
   const near = NEAR_PX / scale;
@@ -51,6 +52,27 @@ export function snapMove(box: AABB, others: AABB[], scale: number, ppf: number, 
         const a = Math.min(box[plo], o[plo]), b = Math.max(box[phi], o[phi]);
         const guide = axis === 'x' ? { x1: pos, y1: a, x2: pos, y2: b } : { x1: a, y1: pos, x2: b, y2: pos };
         cands.push({ delta, dist, key: `a${oi}:${ei}:${ti}:${Math.round(pos)}`, guide, weight: 1 });
+      }
+    }
+
+    // 1b) measurements: a level or upright tape is a line to sit on, and any tape offers its middle and
+    // ends. These work at any distance, so a tape across the stage centers chairs at the back of the room.
+    const perp = axis === 'x' ? 'y' : 'x';
+    for (const t of tapes) {
+      const a = t.a[axis], b = t.b[axis], pa = t.a[perp], pb = t.b[perp];
+      const add = (ei: number, pos: number, p1: number, p2: number, weight: number, name: string) => {
+        const delta = pos - edges[ei], dist = Math.abs(delta);
+        if (dist > T * HYST) return;
+        const lo2 = Math.min(box[plo], p1, p2), hi2 = Math.max(box[phi], p1, p2);
+        const guide = axis === 'x' ? { x1: pos, y1: lo2, x2: pos, y2: hi2 } : { x1: lo2, y1: pos, x2: hi2, y2: pos };
+        cands.push({ delta, dist, key: `t${t.id}:${name}:${ei}`, guide, weight });
+      };
+      if (Math.abs(a - b) < 0.01) {
+        add(1, a, pa, pb, 0.6, 'line');
+        add(0, a, pa, pb, 0.9, 'line'); add(2, a, pa, pb, 0.9, 'line');
+      } else {
+        add(1, (a + b) / 2, (pa + pb) / 2, (pa + pb) / 2, 0.5, 'mid');
+        for (const [pos, p, name] of [[a, pa, 'a'], [b, pb, 'b']] as const) for (const ei of [0, 1, 2]) add(ei, pos, p, p, 0.95, name);
       }
     }
 

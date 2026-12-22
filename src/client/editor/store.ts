@@ -2,7 +2,7 @@
 // update it during drags without re-rendering React. React panels subscribe
 // to `rev`, which only changes on committed edits — never per mouse move.
 import { emptyEvent } from '../../shared/types';
-import type { DiagramDoc, DiagramItem, EventInfo, MapConfig, ResourceDef, RoomData, ShapeItem, TextItem } from '../../shared/types';
+import type { DiagramDoc, DiagramItem, EventInfo, MapConfig, ResourceDef, RoomData, ShapeItem, Tape, TextItem } from '../../shared/types';
 import {
   aabbOverlap, checkInventory, countUsage, findConflicts, itemLocalSize, itemPolys, polyAABB, rectPoly, rotatePt, unionAABB,
   type AABB, type ResourceLookup,
@@ -34,6 +34,7 @@ export class EditorStore {
   name: string;
   event: EventInfo;
   items: DiagramItem[];
+  tapes: Tape[] = [];
   snapshots: Record<string, ResourceDef>;
   version: number;
   room: RoomData;
@@ -59,8 +60,8 @@ export class EditorStore {
   resourceIsNew = false;
   mapDraft: MapDraft | null = null;
 
-  private past: DiagramItem[][] = [];
-  private future: DiagramItem[][] = [];
+  private past: { items: DiagramItem[]; tapes: Tape[] }[] = [];
+  private future: { items: DiagramItem[]; tapes: Tape[] }[] = [];
   private lastCoalesce = { key: '', t: 0 };
   private clipboard: DiagramItem[] | null = null;
   private pasteCount = 0;
@@ -81,6 +82,7 @@ export class EditorStore {
     this.room = init.room;
     this.snapshots = init.doc.resourceSnapshots ?? {};
     let items = init.doc.items ?? [];
+    let tapes = init.doc.tapes ?? [];
     // A manager replaced this room's map with a different resolution: keep items on the same spots.
     const mapW = init.doc.mapW;
     if (mapW && init.room.map.imgW && mapW !== init.room.map.imgW) {
@@ -91,8 +93,10 @@ export class EditorStore {
         if (s.type === 'text') return { ...s, fontSize: s.fontSize * k };
         return s;
       });
+      tapes = tapes.map((t) => ({ ...t, a: { x: t.a.x * k, y: t.a.y * k }, b: { x: t.b.x * k, y: t.b.y * k } }));
     }
     this.items = items;
+    this.tapes = tapes;
     this.recomputeConflicts();
   }
 
@@ -150,20 +154,24 @@ export class EditorStore {
 
   // ---------------------------------------------------------------- history
   /** Commit a new item list as one undoable step. */
-  commit(next: DiagramItem[], opts: { coalesce?: string } = {}) {
+  commit(next: DiagramItem[], opts: { coalesce?: string; tapes?: Tape[] } = {}) {
     const t = performance.now();
     const merge = !!opts.coalesce && opts.coalesce === this.lastCoalesce.key && t - this.lastCoalesce.t < 900;
     if (!merge) {
-      this.past.push(this.items);
+      this.past.push({ items: this.items, tapes: this.tapes });
       if (this.past.length > 150) this.past.shift();
     }
     this.lastCoalesce = { key: opts.coalesce ?? '', t };
     this.future = [];
+    if (next !== this.items && this.tool === 'measure') this.tool = 'select'; // back to moving things
     this.items = next;
+    if (opts.tapes) this.tapes = opts.tapes;
     this.transient = null;
     this.ghosts = [];
     this.afterChange();
   }
+
+  setTapes(tapes: Tape[]) { this.commit(this.items, { tapes }); }
 
   private afterChange(keepFrame = false) {
     const ids = new Set(this.items.map((i) => i.id));
@@ -180,8 +188,9 @@ export class EditorStore {
   undo() {
     const prev = this.past.pop();
     if (!prev) return;
-    this.future.push(this.items);
-    this.items = prev;
+    this.future.push({ items: this.items, tapes: this.tapes });
+    this.items = prev.items;
+    this.tapes = prev.tapes;
     this.transient = null;
     this.ghosts = [];
     this.afterChange();
@@ -189,8 +198,9 @@ export class EditorStore {
   redo() {
     const next = this.future.pop();
     if (!next) return;
-    this.past.push(this.items);
-    this.items = next;
+    this.past.push({ items: this.items, tapes: this.tapes });
+    this.items = next.items;
+    this.tapes = next.tapes;
     this.transient = null;
     this.ghosts = [];
     this.afterChange();
@@ -598,7 +608,7 @@ export class EditorStore {
       const d = this.resourceById.get(id) ?? this.snapshots[id];
       if (d) snaps[id] = d;
     }
-    return { items: this.items, resourceSnapshots: snaps, roomConfigVersion: this.room.configVersion, mapW: this.map.imgW || undefined };
+    return { items: this.items, resourceSnapshots: snaps, tapes: this.tapes.length ? this.tapes : undefined, roomConfigVersion: this.room.configVersion, mapW: this.map.imgW || undefined };
   }
 }
 

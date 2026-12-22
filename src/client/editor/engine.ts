@@ -2,11 +2,15 @@
 // interaction (select, marquee, move + snap, rotate, resize, pan, pinch zoom,
 // manager crop / restricted-area editing). Drags update `store.transient`
 // and redraw directly; React is only notified when an action is committed.
-import type { DiagramItem, RestrictedZone, ShapeItem, TextItem } from '../../shared/types';
+import type { DiagramItem, RestrictedZone, ShapeItem, Tape, TextItem } from '../../shared/types';
 import { aabbOverlap, distToSegment, lineEndpoints, pointInPoly, polyAABB, rectPoly, rotatePt, unionAABB, type AABB, type Poly } from '../../shared/geometry';
 import { drawItem, FONT } from './render';
 import { fmtFeet, snapMove, type Guide, type Measure, type SnapMemo } from './snapping';
 import { norm, uid, type EditorStore, type Frame } from './store';
+
+type Pt = { x: number; y: number };
+/** How close (screen px) a tape end must be to a wall, piece or other tape to grab it. */
+const TAPE_SNAP = 9;
 
 type Dir = 'n' | 's' | 'e' | 'w' | 'ne' | 'nw' | 'se' | 'sw';
 type Handle =
@@ -28,7 +32,7 @@ type Interaction =
   | { kind: 'crop'; dir: Dir; crop0: { x: number; y: number; w: number; h: number } }
   | { kind: 'zoneMove'; zoneId: string; startW: { x: number; y: number }; zone0: RestrictedZone }
   | { kind: 'zoneResize'; zoneId: string; dir: Dir; zone0: RestrictedZone }
-  | { kind: 'tape'; fixed: { x: number; y: number }; last: { x: number; y: number } }
+  | { kind: 'tape'; id: string; isNew: boolean; moved: boolean; start: Pt; fixed: Pt; last: Pt }
   | { kind: 'pinch' };
 
 const DIRS: [Dir, number, number][] = [['nw', -1, -1], ['n', 0, -1], ['ne', 1, -1], ['e', 1, 0], ['se', 1, 1], ['s', 0, 1], ['sw', -1, 1], ['w', -1, 0]];
@@ -63,8 +67,10 @@ export class CanvasEngine {
   private hoverId: string | null = null;
   private pointers = new Map<number, { x: number; y: number; type: string }>();
   private pinch: { d: number; cx: number; cy: number; scale: number; ox: number; oy: number } | null = null;
-  /** Measuring tape ends, in map px. Only on screen: never saved or printed. */
-  tape: { a: { x: number; y: number }; b: { x: number; y: number } } | null = null;
+  /** The measurement being dragged right now. Finished ones are in store.tapes. */
+  tape: Tape | null = null;
+  private tapeButtons: { id: string; x: number; y: number }[] = [];
+  private probe: CanvasRenderingContext2D | null = null;
   private spaceDown = false;
   private ctrlDown = false;
   private polyCache = new WeakMap<DiagramItem, Poly[]>();
@@ -341,13 +347,15 @@ export class CanvasEngine {
       return;
     }
 
+    const tapeX = s.mode === 'normal' && this.hitTapeX(p, touch);
+    if (tapeX) { s.setTapes(s.tapes.filter((t) => t.id !== tapeX)); return; }
+
     if (s.tool === 'measure') {
       // grab an end to adjust it, or start a new measurement
       const near = (e: { x: number; y: number }) => { const q = this.toScreen(e.x, e.y); return Math.hypot(q.x - p.x, q.y - p.y) < (touch ? 24 : 11); };
-      const t = this.tape;
-      const fixed = t && near(t.b) ? t.a : t && near(t.a) ? t.b : this.toWorld(p.x, p.y);
-      this.it = { kind: 'tape', fixed, last: p };
-      this.doTape(p, e.shiftKey);
+      const old = [...s.tapes].reverse().find((t) => near(t.a) || near(t.b));
+      const fixed = old ? (near(old.b) ? old.a : old.b) : this.toWorld(p.x, p.y);
+      this.it = { kind: 'tape', id: old?.id ?? uid(), isNew: !old, moved: false, start: p, fixed, last: p };
       return;
     }
 
@@ -458,7 +466,7 @@ export class CanvasEngine {
         s.requestDraw();
         break;
       }
-      case 'tape': this.doTape(p, e.shiftKey); break;
+      case 'tape': this.doTape(p, e); break;
       case 'move': this.doMove(p, e); break;
       case 'rotate': this.doRotate(p, e); break;
       case 'resize': this.doResize(p, e); break;
@@ -517,7 +525,7 @@ export class CanvasEngine {
         s.emit();
         break;
       case 'tape':
-        if (this.tape && Math.hypot(this.tape.a.x - this.tape.b.x, this.tape.a.y - this.tape.b.y) * this.scale < 4) this.tape = null; // just a click
+        this.finishTape();
         break;
       case 'move':
       case 'rotate':
@@ -559,6 +567,7 @@ export class CanvasEngine {
     }
     this.guides = [];
     this.measures = [];
+    this.tape = null;
     this.it = { kind: 'none' };
     this.schedule();
   }
@@ -592,7 +601,7 @@ export class CanvasEngine {
     this.measures = [];
     if (s.snapEnabled && !(e.ctrlKey || e.metaKey)) {
       const box = { minX: it.box.minX + dx, minY: it.box.minY + dy, maxX: it.box.maxX + dx, maxY: it.box.maxY + dy };
-      const r = snapMove(box, it.others, this.scale, s.ppf, it.memo, lock);
+      const r = snapMove(box, it.others, this.scale, s.ppf, it.memo, lock, s.tapes);
       it.memo = r.memo;
       dx += r.dx; dy += r.dy;
       this.guides = r.guides;
@@ -606,25 +615,99 @@ export class CanvasEngine {
     this.schedule();
   }
 
-  private doTape(p: { x: number; y: number }, straight: boolean) {
-    const it = this.it as Extract<Interaction, { kind: 'tape' }>;
-    it.last = p;
-    const a = it.fixed;
-    let b = this.toWorld(p.x, p.y);
-    if (straight) {
-      // Shift: perfectly level, upright or diagonal
-      const step = Math.PI / 4, ang = Math.round(Math.atan2(b.y - a.y, b.x - a.x) / step) * step;
-      const len = (b.x - a.x) * Math.cos(ang) + (b.y - a.y) * Math.sin(ang);
-      b = { x: a.x + Math.cos(ang) * len, y: a.y + Math.sin(ang) * len };
+  /** Where a tape end wants to be: another tape's end or middle, or a piece's center. */
+  private tapePoint(w: Pt, skip?: string): Pt | null {
+    const s = this.store, r = TAPE_SNAP / this.scale;
+    let best: Pt | null = null, d = r;
+    const tryAt = (q: Pt) => { const k = Math.hypot(q.x - w.x, q.y - w.y); if (k < d) { d = k; best = { x: q.x, y: q.y }; } };
+    for (const t of s.tapes) if (t.id !== skip) { tryAt(t.a); tryAt(t.b); tryAt({ x: (t.a.x + t.b.x) / 2, y: (t.a.y + t.b.y) / 2 }); }
+    for (const it of s.items) tryAt(it);
+    return best;
+  }
+
+  /** Slide a point along x or y onto the nearest wall edge on the map, or the edge of a piece. */
+  private tapeEdge(w: Pt, axis: 'x' | 'y'): Pt {
+    const s = this.store, r = TAPE_SNAP / this.scale, other = axis === 'x' ? 'y' : 'x';
+    let best = w[axis], d = r;
+    const tryAt = (v: number) => { const k = Math.abs(v - w[axis]); if (k < d) { d = k; best = v; } };
+    for (const it of s.items) {
+      const b = s.aabb(it);
+      const [lo, hi, plo, phi] = axis === 'x' ? [b.minX, b.maxX, b.minY, b.maxY] : [b.minY, b.maxY, b.minX, b.maxX];
+      if (w[other] > plo && w[other] < phi) { tryAt(lo); tryAt(hi); }
     }
-    this.tape = { a, b };
+    this.mapEdges(w, axis, r).forEach(tryAt);
+    return axis === 'x' ? { x: best, y: w.y } : { x: w.x, y: best };
+  }
+
+  /** Dark/light edges in the map picture along a short line through `w`, in map px. */
+  private mapEdges(w: Pt, axis: 'x' | 'y', r: number): number[] {
+    const m = this.store.map, img = this.image;
+    if (!img || !m.imgW) return [];
+    const n = Math.ceil(r) + 2, len = n * 2 + 1;
+    const x0 = Math.floor(w.x) - (axis === 'x' ? n : 0), y0 = Math.floor(w.y) - (axis === 'y' ? n : 0);
+    const cw = axis === 'x' ? len : 1, ch = axis === 'x' ? 1 : len;
+    const c = this.probe ??= document.createElement('canvas').getContext('2d', { willReadFrequently: true })!;
+    c.canvas.width = cw; c.canvas.height = ch;
+    c.fillStyle = '#fff';
+    c.fillRect(0, 0, cw, ch);
+    c.drawImage(img, -x0, -y0, m.imgW, m.imgH);
+    const px = c.getImageData(0, 0, cw, ch).data;
+    const lum = Array.from({ length: len }, (_, i) => px[i * 4] * 0.3 + px[i * 4 + 1] * 0.59 + px[i * 4 + 2] * 0.11);
+    const step = lum.map((_, i) => (i && i < len - 1 ? Math.abs(lum[i + 1] - lum[i - 1]) : 0));
+    const start = axis === 'x' ? x0 : y0;
+    return step.flatMap((v, i) => (v > 70 && v >= step[i - 1] && v > step[i + 1] ? [start + i + 0.5] : []));
+  }
+
+  private doTape(p: Pt, e: { shiftKey: boolean; ctrlKey?: boolean; metaKey?: boolean }) {
+    const it = this.it as Extract<Interaction, { kind: 'tape' }>;
+    const snap = this.store.snapEnabled && !(e.ctrlKey || e.metaKey);
+    it.last = p;
+    if (!it.moved && Math.hypot(p.x - it.start.x, p.y - it.start.y) < 4) return; // still just a click
+    it.moved = true;
+    let a = it.fixed, b = this.toWorld(p.x, p.y);
+    if (snap && it.isNew) a = this.tapePoint(a, it.id) ?? a;
+    const aOnPoint = a !== it.fixed;
+    const to = snap && !e.shiftKey ? this.tapePoint(b, it.id) : null;
+    if (to) b = to;
+    else {
+      // Level or upright: always with Shift, and by itself when the hand is nearly there
+      const dx = b.x - a.x, dy = b.y - a.y, long = Math.hypot(dx, dy) * this.scale > 30;
+      const off = Math.min(Math.abs(dx), Math.abs(dy)) / (Math.max(Math.abs(dx), Math.abs(dy)) || 1);
+      if (e.shiftKey || (snap && long && off < 0.07)) {
+        const axis = Math.abs(dx) >= Math.abs(dy) ? 'x' : 'y';
+        b = axis === 'x' ? { x: b.x, y: a.y } : { x: a.x, y: b.y };
+        if (snap && long) {
+          b = this.tapeEdge(b, axis);
+          if (it.isNew && !aOnPoint) a = this.tapeEdge(a, axis);
+        }
+      }
+    }
+    this.tape = { id: it.id, a, b };
     this.schedule();
   }
 
-  private drawTape(ctx: CanvasRenderingContext2D) {
-    if (this.store.tool !== 'measure' || this.store.mode !== 'normal') { this.tape = null; return; }
-    if (!this.tape) return;
-    const a = this.toScreen(this.tape.a.x, this.tape.a.y), b = this.toScreen(this.tape.b.x, this.tape.b.y);
+  private finishTape() {
+    const t = this.tape, s = this.store;
+    this.tape = null;
+    if (!t || Math.hypot(t.a.x - t.b.x, t.a.y - t.b.y) * this.scale < 4) return;
+    s.setTapes(s.tapes.some((x) => x.id === t.id) ? s.tapes.map((x) => (x.id === t.id ? t : x)) : [...s.tapes, t]);
+  }
+
+  private hitTapeX(p: Pt, touch: boolean) {
+    return this.tapeButtons.find((b) => Math.hypot(b.x - p.x, b.y - p.y) < (touch ? 20 : 12))?.id;
+  }
+
+  private drawTapes(ctx: CanvasRenderingContext2D) {
+    this.tapeButtons = [];
+    if (this.store.mode !== 'normal') return;
+    for (const t of this.store.tapes) if (t.id !== this.tape?.id) this.drawTape(ctx, t, true);
+    if (this.tape) this.drawTape(ctx, this.tape, false);
+  }
+
+  private drawTape(ctx: CanvasRenderingContext2D, t: Tape, done: boolean) {
+    const a = this.toScreen(t.a.x, t.a.y), b = this.toScreen(t.b.x, t.b.y);
+    const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+    const len = Math.hypot(a.x - b.x, a.y - b.y);
     const color = '#d6336c';
     ctx.lineCap = 'round';
     for (const [w, c] of [[6, 'rgba(255,255,255,0.9)'], [2.5, color]] as [number, string][]) {
@@ -633,24 +716,38 @@ export class CanvasEngine {
       ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
     }
     ctx.lineCap = 'butt';
-    for (const e of [a, b]) {
-      ctx.fillStyle = '#fff';
-      ctx.beginPath(); ctx.arc(e.x, e.y, 6, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    const r = this.store.tool === 'measure' ? 6 : 4;
+    ctx.fillStyle = '#fff';
+    for (const e of [a, b]) { ctx.beginPath(); ctx.arc(e.x, e.y, r, 0, Math.PI * 2); ctx.fill(); ctx.stroke(); }
+    if (len > 40) { // the middle, to line things up with
+      ctx.fillStyle = color;
+      ctx.beginPath(); ctx.moveTo(mid.x, mid.y - 7); ctx.lineTo(mid.x + 7, mid.y); ctx.lineTo(mid.x, mid.y + 7); ctx.lineTo(mid.x - 7, mid.y); ctx.closePath(); ctx.fill();
+      ctx.strokeStyle = '#fff';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
     }
-    const text = fmtFeet(Math.hypot(this.tape.a.x - this.tape.b.x, this.tape.a.y - this.tape.b.y) / this.store.ppf);
-    ctx.font = `700 16px ${FONT}`;
-    const w = ctx.measureText(text).width + 20, h = 30;
-    // sit on the middle of the tape, or beside it when the tape is too short to show behind the label
-    const short = Math.hypot(a.x - b.x, a.y - b.y) < w + 30;
-    const x = Math.min(this.vw - w / 2 - 6, Math.max(w / 2 + 6, (a.x + b.x) / 2));
-    const y = Math.min(this.vh - h / 2 - 6, Math.max(h / 2 + 6, short ? Math.min(a.y, b.y) - 28 : (a.y + b.y) / 2));
+
+    // label beside the middle, so the middle stays visible
+    const text = fmtFeet(Math.hypot(t.a.x - t.b.x, t.a.y - t.b.y) / this.store.ppf);
+    ctx.font = `700 15px ${FONT}`;
+    const tw = ctx.measureText(text).width, w = tw + (done ? 44 : 20), h = 28;
+    const n = len ? { x: (a.y - b.y) / len, y: (b.x - a.x) / len } : { x: 0, y: -1 };
+    const flip = n.y > 0.01 || (Math.abs(n.y) <= 0.01 && n.x < 0) ? -1 : 1; // above a level tape, right of an upright one
+    const away = 12 + (Math.abs(n.x) * w + Math.abs(n.y) * h) / 2;
+    const x = mid.x + n.x * flip * away, y = mid.y + n.y * flip * away;
     ctx.fillStyle = color;
     roundRect(ctx, x - w / 2, y - h / 2, w, h, 8);
     ctx.fill();
     ctx.fillStyle = '#fff';
-    ctx.textAlign = 'center';
+    ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
-    ctx.fillText(text, x, y + 1);
+    ctx.fillText(text, x - w / 2 + 10, y + 1);
+    if (!done) return;
+    const bx = x + w / 2 - 15;
+    ctx.strokeStyle = '#fff';
+    ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(bx - 4, y - 4); ctx.lineTo(bx + 4, y + 4); ctx.moveTo(bx + 4, y - 4); ctx.lineTo(bx - 4, y + 4); ctx.stroke();
+    this.tapeButtons.push({ id: t.id, x: bx, y });
   }
 
   private doRotate(p: { x: number; y: number }, e: PointerEvent) {
@@ -784,7 +881,7 @@ export class CanvasEngine {
     this.ctrlDown = e.ctrlKey || e.metaKey;
     // pressing or releasing Shift mid-drag straightens or frees the move right away
     if (e.key === 'Shift' && this.it.kind === 'move' && this.it.last) this.doMove(this.it.last, e);
-    if (e.key === 'Shift' && this.it.kind === 'tape') this.doTape(this.it.last, down);
+    if (e.key === 'Shift' && this.it.kind === 'tape') this.doTape(this.it.last, e);
     if (e.key === 'Alt' && this.it.kind !== 'none') e.preventDefault(); // keep Alt+drag from opening the browser menu
     if (e.code === 'Space') {
       const t = e.target as HTMLElement;
@@ -804,7 +901,8 @@ export class CanvasEngine {
       else if (h && (h.kind === 'crop' || h.kind === 'zone')) cursor = CURSORS[h.dir];
       else if (this.hitZone(sx, sy)) cursor = 'move';
       else cursor = 'grab';
-    } else if (this.store.tool === 'measure') cursor = 'crosshair';
+    } else if (this.store.mode === 'normal' && this.hitTapeX({ x: sx, y: sy }, false)) cursor = 'pointer';
+    else if (this.store.tool === 'measure') cursor = 'crosshair';
     else if (h) {
       cursor = h.kind === 'rotate' ? 'grab' : h.kind === 'resize' ? rotatedCursor(h.dir, this.store.frame?.angle ?? 0) : 'crosshair';
     } else {
@@ -867,7 +965,7 @@ export class CanvasEngine {
       ctx.setLineDash([]);
     }
     this.drawRotLabel(ctx);
-    this.drawTape(ctx);
+    this.drawTapes(ctx);
     this.overlayListener?.(this.selectionBox());
   }
 

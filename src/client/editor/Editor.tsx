@@ -334,7 +334,7 @@ function EditorView({ diagram, room, image: initialImage, user }: { diagram: Dia
             </div>
           )}
           {editingText && <TextEditOverlay store={s} engine={eng} id={editingText} onDone={() => setEditingText(null)} />}
-          {normal && s.tool === 'measure' && <div className="mode-banner">Drag between two points to measure · <button className="link" onClick={() => s.setTool('select')}>Done</button></div>}
+          {normal && s.tool === 'measure' && <div className="mode-banner">{s.tapes.length ? <>Furniture snaps to your lines · <button className="link" onClick={() => s.setTapes([])}>Clear all</button></> : 'Drag between two points to measure'} · <button className="link" onClick={() => s.setTool('select')}>Done</button></div>}
           {s.mode === 'resourceEdit' && <div className="mode-banner">Editing resource for this room · <button className="link" onClick={() => ctl.exitResourceEdit()}>Exit</button></div>}
           <FloatingToolbar store={s} engine={engineReady} hidden={!!editingText} mod={MOD}
             onMore={(x, y) => setMenu({ x, y, onItem: true })} onArrange={(x, y) => setArrange({ x, y })} />
