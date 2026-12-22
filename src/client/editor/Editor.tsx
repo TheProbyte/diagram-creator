@@ -68,7 +68,7 @@ export function EditorPage({ id, newRoom, setup, user }: { id?: string; newRoom?
   return <>
     <EditorView key={state.key} diagram={state.diagram} room={state.room} image={state.image} user={user}
       onCreated={(newId) => { created.current = newId; navigate(`/d/${newId}`, true); }} />
-    {offer.length > 0 && <StartWith setups={offer} user={user} locationId={state.diagram.locationId} onClose={() => setOffer([])} />}
+    {offer.length > 0 && <StartWith setups={offer} roomPicture={state.room.map.thumbUrl} locationId={state.diagram.locationId} onClose={() => setOffer([])} />}
   </>;
 }
 
@@ -279,6 +279,7 @@ function EditorView({ diagram, room, image: initialImage, user, onCreated }: { d
         handled();
         if (s.mode === 'resourceEdit') ctl.exitResourceEdit();
         else if (s.tool === 'measure' || s.tool === 'fill') s.setTool('select');
+        else if (s.several) s.setSeveral(false);
         else s.select([]);
         return;
       }
@@ -317,8 +318,9 @@ function EditorView({ diagram, room, image: initialImage, user, onCreated }: { d
       }
       if (mod && (k === '-' || k === '_')) { handled(); s.layerExtreme(-1); return; }
       if (mod && (k === '+' || k === '=')) { handled(); s.layerExtreme(1); return; }
-      if (!mod && (k === '-' || k === '_' || k === '[')) { handled(); s.layerStep(-1); return; }
-      if (!mod && (k === '+' || k === '=' || k === ']')) { handled(); s.layerStep(1); return; }
+      // with or without Shift (which turns [ and ] into { and })
+      if (!mod && (k === '-' || k === '_' || k === '[' || e.code === 'BracketLeft')) { handled(); s.layerStep(-1); return; }
+      if (!mod && (k === '+' || k === '=' || k === ']' || e.code === 'BracketRight')) { handled(); s.layerStep(1); return; }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
@@ -379,11 +381,12 @@ function EditorView({ diagram, room, image: initialImage, user, onCreated }: { d
       ...(s.selectionUnits.length > 1 ? [{ label: 'Line up or space evenly…', icon: 'alignCenterX' as const, onSelect: () => showMenu(x, y, arrangeMenu(s)) }] : []),
       ...(s.selectionIsGroup || picked.length > 1 ? [{ label: s.selectionIsGroup ? 'Ungroup' : 'Group together', icon: s.selectionIsGroup ? 'ungroup' as const : 'group' as const, shortcut: `${MOD}G`, onSelect: () => s.toggleGroup() }] : []),
     ]),
+    ...(s.selectionLocked || s.several ? [] : [{ label: 'Select more things', icon: 'check' as const, shortcut: 'Shift+click', onSelect: () => s.setSeveral(true) }]),
     { label: s.selectionLocked ? 'Unlock' : 'Lock in place', icon: s.selectionLocked ? 'unlock' : 'lock', shortcut: 'K', onSelect: () => s.toggleLock() },
     ...(s.selectionLocked ? [] : [
       'divider' as const,
-      { label: 'Bring forward', icon: 'layersUp' as const, shortcut: ']', onSelect: () => s.layerStep(1) },
-      { label: 'Send backward', icon: 'layersDown' as const, shortcut: '[', onSelect: () => s.layerStep(-1) },
+      { label: 'Bring forward', icon: 'layersUp' as const, shortcut: 'Shift+]', onSelect: () => s.layerStep(1) },
+      { label: 'Send backward', icon: 'layersDown' as const, shortcut: 'Shift+[', onSelect: () => s.layerStep(-1) },
       { label: 'Bring to front', icon: 'toFront' as const, shortcut: `${MOD}+`, onSelect: () => s.layerExtreme(1) },
       { label: 'Send to back', icon: 'toBack' as const, shortcut: `${MOD}−`, onSelect: () => s.layerExtreme(-1) },
     ]),
@@ -422,6 +425,7 @@ function EditorView({ diagram, room, image: initialImage, user, onCreated }: { d
     { label: 'Fill an area…', icon: 'fill', shortcut: 'A', onSelect: () => ctl.fillArea() },
     { label: 'Measure a distance', icon: 'measure', shortcut: 'M', onSelect: () => s.setTool('measure') },
     'divider',
+    { label: 'Select several…', icon: 'check', shortcut: 'Drag a box', disabled: !s.items.length, onSelect: () => s.setSeveral(true) },
     { label: 'Select all', icon: 'pointer', shortcut: `${MOD}A`, disabled: !s.items.length, onSelect: () => s.selectAll() },
     ...viewItems(),
     'divider',
@@ -439,6 +443,7 @@ function EditorView({ diagram, room, image: initialImage, user, onCreated }: { d
     ...shareItems(),
     'divider',
     spaceItem(),
+    { label: 'Select several…', icon: 'check', shortcut: 'Drag a box', disabled: !s.items.length, onSelect: () => s.setSeveral(true) },
     { label: 'Select all', icon: 'pointer', disabled: !s.items.length, onSelect: () => s.selectAll() },
     { label: 'Paste', icon: 'copy', disabled: !s.canPaste, onSelect: () => s.paste() },
     { label: s.snapEnabled ? 'Turn snapping off' : 'Turn snapping on', icon: 'magnet', onSelect: () => s.toggleSnap() },
@@ -540,9 +545,10 @@ function EditorView({ diagram, room, image: initialImage, user, onCreated }: { d
           {normal && s.tool === 'fill' && !s.fillBox && <FillHint store={s} />}
           {normal && s.tool === 'fill' && <FillPanel store={s} engine={engineReady} startWith={fillWith} onPlaced={(n) => toast(`Added ${n} as one group. Drag it to move them all, or Ungroup to move one.`, 'success', 5000)} />}
           {normal && s.checkSpace && (s.tool === 'select' || s.tool === 'pan') && <SpaceBar store={s} />}
+          {normal && s.several && <div className="mode-banner">{sel ? `${s.selectionUnits.length} selected` : `${phone ? 'Tap' : 'Click'} things, or drag a box around them`} · <button className="link" onClick={() => s.setSeveral(false)}>Done</button></div>}
           {phone && picking && <div className="mode-banner">Tap two points on the map · <button className="link" onClick={() => ctl.toggleMeasure()}>Cancel</button></div>}
           {s.mode === 'resourceEdit' && <div className="mode-banner">Editing resource for this room · <button className="link" onClick={() => ctl.exitResourceEdit()}>Exit</button></div>}
-          <FloatingToolbar store={s} engine={engineReady} hidden={!!editingText || drawer === 'item'} mod={MOD} onEdit={phone ? () => setDrawer('item') : undefined}
+          <FloatingToolbar store={s} engine={engineReady} hidden={!!editingText || drawer === 'item'} mod={MOD} onEdit={phone ? () => setDrawer('item') : undefined} onSeveral={phone ? () => s.setSeveral(true) : undefined}
             onMore={(x, y) => showMenu(x, y, itemMenu(x, y))} onArrange={(x, y) => showMenu(x, y, arrangeMenu(s))} />
           {phone && normal && <PhoneSeats store={s} />}
           {phone && normal && (

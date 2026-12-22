@@ -333,7 +333,16 @@ export class EditorStore {
     return !!g && items.every((i) => i.groupId === g);
   }
 
+  /** Every tap adds or takes away, and a drag on the floor draws a box, on phones too. */
+  several = false;
+  setSeveral(on: boolean) {
+    if (on && this.tool !== 'select') this.setTool('select');
+    this.several = on;
+    this.emit();
+  }
+
   setTool(tool: Tool) {
+    this.several = false;
     if (tool === 'measure' || tool === 'fill') this.select([]);
     this.tool = tool;
     this.clearFill();
@@ -597,6 +606,7 @@ export class EditorStore {
     if (this.selectedItems.some(isBuiltIn)) this.stays();
     if (left.length === this.items.length) return;
     this.selection = [];
+    this.several = false;
     this.commit(left);
   }
 

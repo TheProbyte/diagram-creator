@@ -11,6 +11,7 @@ import { useKeys } from '../ui/keys';
 import { useSlide } from '../ui/motion';
 import { openReport } from '../ui/ReportDialog';
 import { openShare } from '../ui/ShareDialog';
+import { eachOf, PickBar, PickMark, usePicking } from '../ui/picking';
 import { saveAsSetup, SetupCard, useSetups } from '../ui/setups';
 
 type Sort = 'modified' | 'created' | 'name';
@@ -56,6 +57,8 @@ export function Dashboard({ user, onSignOut }: { user: User; onSignOut: () => vo
     }).sort((a, b) => (sort === 'name' ? a.name.localeCompare(b.name) : sort === 'created' ? b.createdAt - a.createdAt : b.updatedAt - a.updatedAt));
   }, [list, q, sort, inCampus]);
 
+  const picking = usePicking(shown.map((d) => d.id));
+
   // rooms this person uses, latest first
   const myRooms = useMemo(() => [...new Set([...(list ?? [])].sort((a, b) => b.updatedAt - a.updatedAt).map((d) => d.locationId))].filter((id) => ROOMS_BY_ID.has(id)).slice(0, 4), [list]);
 
@@ -79,6 +82,22 @@ export function Dashboard({ user, onSignOut }: { user: User; onSignOut: () => vo
       });
     } catch (e: any) { toast(e.message, 'error'); }
   };
+  const removeMany = async () => {
+    const ids = picking.ids;
+    picking.stop();
+    const gone = await eachOf(ids, api.deleteDiagram);
+    setList((l) => l?.filter((x) => !gone.includes(x.id)) ?? null);
+    if (gone.length < ids.length) toast(`${ids.length - gone.length} could not be deleted. Please try again.`, 'error', 5000);
+    if (gone.length) toast(`${gone.length} ${gone.length === 1 ? 'diagram' : 'diagrams'} moved to Recently Deleted.`, 'info', 7000, { label: 'Undo', onClick: () => eachOf(gone, api.restoreDiagram).then(load) });
+  };
+  const copyMany = async () => {
+    const ids = [...picking.ids].reverse(); // the newest copy goes first, so they end up in the same order
+    picking.stop();
+    let n = 0;
+    for (const id of ids) await api.duplicateDiagram(id).then(() => n++, () => {});
+    toast(n < ids.length ? `${ids.length - n} could not be copied. Please try again.` : `${n} ${n === 1 ? 'copy' : 'copies'} made.`, n < ids.length ? 'error' : 'success', 4000);
+    load();
+  };
   const itemsFor = (d: DiagramSummary): MenuEntry[] => [
     { label: 'Open', icon: 'open', onSelect: () => navigate(`/d/${d.id}`) },
     { label: 'Rename', icon: 'edit', onSelect: () => rename(d) },
@@ -87,6 +106,7 @@ export function Dashboard({ user, onSignOut }: { user: User; onSignOut: () => vo
     { label: 'Share a link…', icon: 'share', note: d.shared ? 'on' : undefined, onSelect: () => openShare(d) },
     ...(user.role === 'manager' ? [{ label: 'Save as a ready-made setup…', icon: 'bookmark' as const, onSelect: () => saveAsSetup(d.id, isBlankName(d.name, d.locationId) ? '' : d.name, d.locationId) }] : []),
     { label: 'New diagram in this room', icon: 'plus', onSelect: () => navigate(`/new/${d.locationId}`) },
+    { label: 'Select several', icon: 'check', onSelect: () => picking.start(d.id) },
     'divider',
     { label: 'Delete', icon: 'trash', danger: true, onSelect: () => remove(d) },
   ];
@@ -95,10 +115,15 @@ export function Dashboard({ user, onSignOut }: { user: User; onSignOut: () => vo
     const room = ROOMS_BY_ID.get(d.locationId);
     const day = d.eventDate ? dayOf(d.eventDate) : null;
     return (
-      <article key={d.id} data-flip={d.id} className="card diagram-card" onClick={() => navigate(`/d/${d.id}`)} tabIndex={0}
-        onKeyDown={(e) => { if (e.key === 'Enter' && e.target === e.currentTarget) navigate(`/d/${d.id}`); }}
-        onContextMenu={(e) => { e.preventDefault(); showMenu(e.clientX, e.clientY, itemsFor(d)); }}>
+      <article key={d.id} data-flip={d.id} className={`card diagram-card ${picking.on && picking.has(d.id) ? 'picked' : ''}`} tabIndex={0}
+        onClick={(e) => { if (picking.on) picking.tap(d.id, e.shiftKey); else if (e.shiftKey || e.ctrlKey || e.metaKey) picking.start(d.id); else navigate(`/d/${d.id}`); }}
+        onKeyDown={(e) => {
+          if (e.target !== e.currentTarget) return;
+          if (picking.on && (e.key === ' ' || e.key === 'Enter')) { e.preventDefault(); picking.tap(d.id); } else if (e.key === 'Enter') navigate(`/d/${d.id}`);
+        }}
+        onContextMenu={(e) => { e.preventDefault(); if (!picking.on) showMenu(e.clientX, e.clientY, itemsFor(d)); }}>
         <div className="thumb">
+          <PickMark picking={picking} id={d.id} name={d.name} />
           {d.thumbVersion > 0 ? <img src={`/api/diagrams/${d.id}/thumb?v=${d.thumbVersion}`} alt="" loading="lazy" />
             : thumbs[d.locationId]?.thumbUrl ? <img src={thumbs[d.locationId].thumbUrl!} alt="" loading="lazy" /> : <Icon name="map" size={32} />}
           {d.weekday != null && <span className="day weekly" title={`Every ${WEEKDAYS[d.weekday]}`}><small>Every</small><b>{WEEKDAYS[d.weekday].slice(0, 3)}</b></span>}
@@ -172,7 +197,10 @@ export function Dashboard({ user, onSignOut }: { user: User; onSignOut: () => vo
 
         <div className="mine-head">
           <h2>My Diagrams</h2>
-          <button className="btn btn-ghost btn-sm" onClick={() => navigate('/deleted')}><Icon name="trash" size={16} /> Recently Deleted</button>
+          <span>
+            {shown.length > 1 && !picking.on && <button className="btn btn-ghost btn-sm" onClick={() => picking.start()} title="Select several diagrams"><Icon name="check" size={16} /> Select</button>}
+            <button className="btn btn-ghost btn-sm" onClick={() => navigate('/deleted')}><Icon name="trash" size={16} /> <span><span className="hide-sm">Recently </span>Deleted</span></button>
+          </span>
         </div>
         {total > 0 && <>
           <div className="filters">
@@ -212,8 +240,12 @@ export function Dashboard({ user, onSignOut }: { user: User; onSignOut: () => vo
           </div>
         )}
 
-        <div ref={cards} className="card-groups"><div className="grid">{shown.map(card)}</div></div>
+        <div ref={cards} className={`card-groups ${picking.on ? 'picking' : ''}`}><div className="grid">{shown.map(card)}</div></div>
       </main>
+      <PickBar picking={picking} total={shown.length}>
+        <button className="btn btn-sm" disabled={!picking.ids.length} onClick={copyMany}><Icon name="copy" size={16} /> Copy</button>
+        <button className="btn btn-sm btn-danger" disabled={!picking.ids.length} onClick={removeMany}><Icon name="trash" size={16} /> Delete</button>
+      </PickBar>
     </div>
   );
 }

@@ -168,6 +168,12 @@ manager marks it as a restricted area.
 Opening a room (`/new/<room id>`) saves nothing. It becomes one of someone's
 diagrams the first time they change something.
 
+## Selecting several
+
+On a diagram: drag a box, Shift+click, or **Select more** (phones) / **Select several** (menus),
+which makes every tap add or take away (`several` in `editor/store.ts`). On My Diagrams and
+Recently Deleted: the round mark on a card or **Select** (`src/client/ui/picking.tsx`).
+
 ## Deleted diagrams
 
 Deleting a diagram moves it to **Recently Deleted** for 30 days (`TRASH_DAYS`
@@ -210,7 +216,7 @@ Right-clicking shows a menu that fits what was clicked. Text boxes keep the brow
 | Shift + drag | Move in a straight line (up/down or side to side) |
 | M | Measuring tape (drag between two points; Shift keeps it straight). Measurements stay until removed with their ×, and furniture snaps to their line, ends and middle. They are not printed on the setup sheet |
 | Alt + drag | Drag out a copy (add Shift to keep it in line) |
-| ] / [ or + / − | Bring forward / send backward (past the next overlapping item) |
+| Shift ] / Shift [ (also ] / [ or + / −) | Bring forward / send backward (past the next overlapping item) |
 | Ctrl/⌘ + / − | Bring to front / send to back |
 | Hold Space, or middle mouse | Pan |
 | Hold Ctrl/⌘ while dragging | Place without snapping |

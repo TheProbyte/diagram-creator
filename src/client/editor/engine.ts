@@ -499,7 +499,8 @@ export class CanvasEngine {
     // a near miss with a finger still counts: a tap selects it, a drag moves it only if it was already selected
     const near = touch && !under && s.mode === 'normal' ? this.nearItem(p.x, p.y) : null;
     if (near && s.selection.includes(near)) under = near;
-    const tape = !under && !e.shiftKey && s.mode === 'normal' ? this.hitTape(p, touch) : null;
+    const add = e.shiftKey || s.several;
+    const tape = !under && !add && s.mode === 'normal' ? this.hitTape(p, touch) : null;
     if (tape) {
       s.select([]);
       this.it = tape.end ? { kind: 'tape', id: tape.t.id, isNew: false, moved: false, start: p, fixed: tape.end === 'a' ? tape.t.b : tape.t.a, last: p }
@@ -508,10 +509,10 @@ export class CanvasEngine {
     }
     const lockedId = under && s.itemById(under)?.locked ? under : undefined;
     const hitId = lockedId ? null : under;
-    this.it = { kind: 'pending', sx: p.x, sy: p.y, hitId, lockedId, nearId: near ?? undefined, shift: e.shiftKey, touch, pointerType: e.pointerType };
+    this.it = { kind: 'pending', sx: p.x, sy: p.y, hitId, lockedId, nearId: near ?? undefined, shift: add, touch, pointerType: e.pointerType };
     if (hitId) {
       const selected = s.selection.includes(hitId);
-      if (e.shiftKey && s.mode === 'normal') {
+      if (add && s.mode === 'normal') {
         // toggle membership (whole group)
         const group = s.expandGroups([hitId]);
         // Already selected: only deselect if this turns out to be a click, so Shift+drag can move it.
@@ -563,7 +564,7 @@ export class CanvasEngine {
       if (!moved) return;
       if (it.longPress) clearTimeout(it.longPress);
       if (it.hitId) this.startMove(it.sx, it.sy, e.altKey);
-      else if (it.touch) this.it = { kind: 'pan', sx: it.sx, sy: it.sy, ox: this.ox, oy: this.oy };
+      else if (it.touch && !s.several) this.it = { kind: 'pan', sx: it.sx, sy: it.sy, ox: this.ox, oy: this.oy };
       else this.it = { kind: 'marquee', sx: it.sx, sy: it.sy, ex: p.x, ey: p.y, add: it.shift, base: it.shift ? this.unlockedSelection() : [] };
     }
 
@@ -648,6 +649,7 @@ export class CanvasEngine {
       case 'pending': {
         if (it.longPress) clearTimeout(it.longPress);
         if (it.toggleOff) s.select(s.selection.filter((id) => !it.toggleOff!.includes(id)));
+        else if (it.nearId && !it.hitId && it.shift && !s.itemById(it.nearId)?.locked) s.select([...this.unlockedSelection(), ...s.expandGroups([it.nearId])]);
         else if (it.lockedId && !it.shift && s.mode === 'normal') s.select([it.lockedId]);
         else if (!it.hitId && !it.shift && s.mode === 'normal') s.select(it.nearId ? [it.nearId] : []);
         else if (it.hitId && !it.shift && s.selection.length > 1 && !s.selectionIsGroup) {

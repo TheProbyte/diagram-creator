@@ -10,10 +10,12 @@ import type { EditorStore } from './store';
 
 const GAP = 12;
 
-export function FloatingToolbar({ store, engine, hidden, mod, onEdit, onMore, onArrange }: {
+export function FloatingToolbar({ store, engine, hidden, mod, onEdit, onSeveral, onMore, onArrange }: {
   store: EditorStore; engine: CanvasEngine | null; hidden: boolean; mod: string;
   /** Phones only: open the settings sheet for text and shapes. */
   onEdit?: () => void;
+  /** Phones only: a computer has Shift-click and dragging a box. */
+  onSeveral?: () => void;
   onMore: (x: number, y: number) => void; onArrange: (x: number, y: number) => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -66,7 +68,8 @@ export function FloatingToolbar({ store, engine, hidden, mod, onEdit, onMore, on
           title={store.selectionIsGroup ? `Ungroup, to move pieces one by one (${mod}G)` : `Group, so they move together (${mod}G)`} onClick={() => store.toggleGroup()} />}
         {store.selectionUnits.length > 1
           ? <Btn icon="alignCenterX" label="Line up" title="Line up or space evenly" onClick={at(onArrange)} />
-          : !edit && !roomOnly && <Btn icon="lock" label="Lock" title="Lock in place so it can't be bumped (K)" onClick={() => store.toggleLock()} />}
+          : onSeveral && !store.several ? <Btn icon="check" label="Select more" title="Select several things" onClick={onSeveral} />
+          : !edit && !roomOnly && !onSeveral && <Btn icon="lock" label="Lock" title="Lock in place so it can't be bumped (K)" onClick={() => store.toggleLock()} />}
         {!roomOnly && <Btn icon="trash" label="Delete" title="Delete (Del)" danger onClick={() => store.deleteSelection()} />}
         <Btn icon="more" label="More" title="More options" onClick={at(onMore)} />
       </>}

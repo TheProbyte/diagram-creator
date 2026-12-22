@@ -68,18 +68,26 @@ export function SetupCard({ setup: s, user, showRoom, onStart }: { setup: SetupS
 }
 
 /** Opening an empty room that has ready-made setups: start from one, or from nothing. */
-export function StartWith({ setups, user, locationId, onClose }: { setups: SetupSummary[]; user: User; locationId: string; onClose: () => void }) {
+export function StartWith({ setups, locationId, roomPicture, onClose }: { setups: SetupSummary[]; locationId: string; roomPicture: string | null; onClose: () => void }) {
   return (
-    <Modal title="How do you want to start?" onClose={onClose} width={620} className="start-with">
+    <Modal title="How do you want to start?" onClose={onClose} width={setups.length > 1 ? 780 : 580} className="start-with">
       <p className="muted small" style={{ marginTop: 0 }}>{roomLabel(locationId)}. You get your own copy to change however you like.</p>
-      <div className="setup-list">
-        <div className="setup">
-          <button className="quick-room all" onClick={onClose}>
-            <span className="quick-pic"><Icon name="plus" size={22} /></span><span className="quick-text"><b>Empty room</b><small>Start from nothing</small></span>
-          </button>
-        </div>
-        {setups.map((s) => <SetupCard key={s.id} setup={s} user={user} onStart={() => navigate(startUrl(s), true)} />)}
+      <div className="start-list">
+        <StartTile name="Empty room" under="Start from nothing" picture={roomPicture} icon="plus" onClick={onClose} />
+        {setups.map((s) => (
+          <StartTile key={s.id} name={s.name} under={s.seats ? `${s.seats} seat${s.seats === 1 ? '' : 's'}` : 'Ready-made setup'}
+            picture={s.thumb ? `/api/setups/${s.id}/thumb?v=${s.thumb}` : roomPicture} icon="bookmark" onClick={() => navigate(startUrl(s), true)} />
+        ))}
       </div>
     </Modal>
+  );
+}
+
+function StartTile({ name, under, picture, icon, onClick }: { name: string; under: string; picture: string | null; icon: 'plus' | 'bookmark'; onClick: () => void }) {
+  return (
+    <button className="start-tile" onClick={onClick}>
+      <span className="start-pic">{picture ? <img src={picture} alt="" /> : <Icon name={icon} size={28} />}</span>
+      <b>{name}</b><small>{under}</small>
+    </button>
   );
 }
