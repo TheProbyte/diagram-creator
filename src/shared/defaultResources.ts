@@ -93,10 +93,11 @@ function roundWithChairs(count: 6 | 8, chairDef: Simple, reach: number): Part[] 
   return parts;
 }
 
-/** Six kids chairs around the curved side, positions measured from the sheets (which draw them gray). */
+/** Six kids chairs around the curved side (curve on the right): feet across, feet down, degrees. Measured from the sheets, which draw them gray. */
+export const KIDS_CHAIR_SPOTS: [number, number, number][] = [[-0.9, -3.33, 0], [0.87, -2.84, 27], [2.23, -1.54, 60], [2.23, 1.54, 120], [0.87, 2.84, 153], [-0.9, 3.33, 180]];
 const kidsSixParts: Part[] = [
   { key: 'kids-table', dx: 0, dy: 0, rotation: 180 },
-  ...[[-0.9, -3.33, 0], [0.87, -2.84, 27], [2.23, -1.54, 60], [2.23, 1.54, 120], [0.87, 2.84, 153], [-0.9, 3.33, 180]].map(([dx, dy, rotation]) => ({ key: 'kids-chair', dx, dy, rotation, color: '#777777' })),
+  ...KIDS_CHAIR_SPOTS.map(([dx, dy, rotation]) => ({ key: 'kids-chair', dx, dy, rotation, color: '#777777' })),
 ];
 
 type Part = Omit<CompositePart, 'resourceId'> & { key: string };

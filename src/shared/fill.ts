@@ -1,6 +1,6 @@
 // "Fill an area": as many rows as fit in a box, in feet, centered in it.
 import { rotatePt } from './geometry';
-import { rowLayout, splitRow, type Aisles } from './rows';
+import { middlesFor, rowLayout, splitRow, type Aisles } from './rows';
 
 export interface FillOptions {
   w: number; h: number; // the box
@@ -21,7 +21,7 @@ export function fillArea(o: FillOptions): { x: number; y: number; rotation: numb
   for (let aisles = o.aisles; aisles >= 0; aisles--) {
     const n = Math.floor((w - aisles * (o.aisleWidth - o.gapX) + o.gapX) / (o.itemW + o.gapX) + tiny);
     if (n < aisles + 1) continue; // too narrow for this many aisles
-    const l = rowLayout({ rows: Math.min(rows, 200), split: splitRow(Math.min(n, 200), aisles as Aisles), aisleWidth: o.aisleWidth, itemW: o.itemW, itemH: o.itemH, gapX: o.gapX, gapY: o.gapY });
+    const l = rowLayout({ rows: Math.min(rows, 200), split: splitRow(Math.min(n, 200), aisles as Aisles), middles: middlesFor(aisles as Aisles), aisleWidth: o.aisleWidth, itemW: o.itemW, itemH: o.itemH, gapX: o.gapX, gapY: o.gapY });
     return l.spots.map((s) => ({ ...rotatePt(s.x, s.y, o.turn), rotation: o.turn }));
   }
   return [];

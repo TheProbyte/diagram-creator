@@ -1,6 +1,7 @@
 // The small toolbar that sits right above the selected item. Its position is
 // written straight to the DOM by the canvas engine, so panning stays smooth.
 import { useEffect, useRef } from 'react';
+import { hasChairs, isBuiltIn, isFixed } from '../../shared/builtins';
 import type { AABB } from '../../shared/geometry';
 import { Icon, type IconName } from '../ui/Icon';
 import type { MenuEntry } from '../ui/dialogs';
@@ -43,6 +44,9 @@ export function FloatingToolbar({ store, engine, hidden, mod, onEdit, onMore, on
   if (!show) return null;
   const one = sel === 1 ? store.selectedItems[0] : null;
   const edit = one && one.type !== 'resource' ? onEdit : undefined;
+  const tables = store.chairTables, sit = tables.length > 0 && tables.length === sel, on = sit && tables.every(hasChairs);
+  const chairs = sit && <Btn icon="chair" label={on ? 'Remove chairs' : 'Add chairs'} title={on ? 'Take the chairs away' : 'Put chairs around it'} onClick={() => store.setChairs(tables, !on)} />;
+  const roomOnly = store.selectedItems.every(isBuiltIn); // can't be copied or deleted
   const at = (fn: (x: number, y: number) => void) => (e: React.MouseEvent<HTMLElement>) => {
     const r = e.currentTarget.getBoundingClientRect();
     fn(r.left, r.bottom + 6);
@@ -51,18 +55,19 @@ export function FloatingToolbar({ store, engine, hidden, mod, onEdit, onMore, on
     <div ref={ref} className="float-bar" role="toolbar" aria-label="Selected item"
       onMouseDown={(e) => e.preventDefault() /* keep keyboard shortcuts on the diagram */}
       onWheel={(e) => engine?.canvas.dispatchEvent(new WheelEvent('wheel', e.nativeEvent))}>
-      {store.selectionLocked ? (
+      {store.selectedItems.some(isFixed) ? chairs : store.selectionLocked ? (
         <Btn icon="unlock" label="Unlock" title="Unlock so it can be moved again" onClick={() => store.toggleLock()} />
       ) : <>
         {edit && <Btn icon="sliders" label="Edit" title="Color, size and words" onClick={edit} />}
-        <Btn icon="copy" label="Duplicate" title={`Duplicate (${mod}D), or hold Alt and drag`} onClick={() => store.duplicate()} />
+        {chairs}
+        {!roomOnly && <Btn icon="copy" label="Duplicate" title={`Duplicate (${mod}D), or hold Alt and drag`} onClick={() => store.duplicate()} />}
         <Btn icon="rotate" label="Turn" title="Turn a quarter turn (Q)" onClick={() => store.turnSelection()} />
         {sel > 1 && <Btn icon={store.selectionIsGroup ? 'ungroup' : 'group'} label={store.selectionIsGroup ? 'Ungroup' : 'Group'}
           title={store.selectionIsGroup ? `Ungroup, to move pieces one by one (${mod}G)` : `Group, so they move together (${mod}G)`} onClick={() => store.toggleGroup()} />}
         {store.selectionUnits.length > 1
           ? <Btn icon="alignCenterX" label="Line up" title="Line up or space evenly" onClick={at(onArrange)} />
-          : !edit && <Btn icon="lock" label="Lock" title="Lock in place so it can't be bumped (K)" onClick={() => store.toggleLock()} />}
-        <Btn icon="trash" label="Delete" title="Delete (Del)" danger onClick={() => store.deleteSelection()} />
+          : !edit && !roomOnly && <Btn icon="lock" label="Lock" title="Lock in place so it can't be bumped (K)" onClick={() => store.toggleLock()} />}
+        {!roomOnly && <Btn icon="trash" label="Delete" title="Delete (Del)" danger onClick={() => store.deleteSelection()} />}
         <Btn icon="more" label="More" title="More options" onClick={at(onMore)} />
       </>}
     </div>

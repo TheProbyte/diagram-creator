@@ -7,11 +7,14 @@ export function relTime(t: number) {
   return new Date(t).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
 }
 
-/** Today as YYYY-MM-DD, in the viewer's own time zone. */
-export function today() {
-  const d = new Date();
+export const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+
+/** A day as YYYY-MM-DD, in the viewer's own time zone. */
+export function isoDay(d: Date) {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
+
+export const today = () => isoDay(new Date());
 
 export function dayOf(date: string) {
   const [y, m, d] = date.split('-').map(Number);

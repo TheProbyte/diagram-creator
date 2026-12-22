@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import type { EventInfo } from '../../shared/types';
+import { dayOf, isoDay, WEEKDAYS } from '../ui/dates';
 import { Icon } from '../ui/Icon';
 import { Modal, alertDialog, confirmDialog } from '../ui/dialogs';
-import { renderSheet, resourceSummary } from './sheet';
+import { formatDate, renderSheet, resourceSummary, sheetFileName } from './sheet';
 import type { EditorStore } from './store';
 
 // ---------------------------------------------------------------------------
@@ -15,38 +16,85 @@ export function addHour(t: string, delta: number) {
   return `${String(Math.floor(mins / 60)).padStart(2, '0')}:${String(mins % 60).padStart(2, '0')}`;
 }
 
+/** Same day, the day before, and so on. The actual day comes first when we know it, so it shows on a narrow phone. */
+function setupDays(e: EventInfo): [number, string][] {
+  return [0, 1, 2, 3, 4, 5, 6].map((n) => {
+    const words = n === 0 ? 'Same day' : n === 1 ? 'Day before' : `${n} days before`;
+    const day = !n ? '' : e.weekday != null ? WEEKDAYS[(e.weekday - n + 7) % 7] : e.eventDate ? formatDate(shift(e.eventDate, -n), true) : '';
+    return [n, day ? `${day} (${words.toLowerCase()})` : words];
+  });
+}
+const shift = (date: string, days: number) => { const d = dayOf(date); d.setDate(d.getDate() + days); return isoDay(d); };
+
 export function EventFields({ value, onChange, showNotes = true, required = false }: { value: EventInfo; onChange: (e: EventInfo) => void; showNotes?: boolean; required?: boolean }) {
   const set = (p: Partial<EventInfo>) => onChange({ ...value, ...p });
-  const req = (v: string) => (required && !v ? 'missing' : '');
+  const req = (v: unknown) => (required && !v ? 'missing' : '');
+  const weekly = value.weekday != null, before = value.setupDaysBefore ?? 0;
+  const wasDate = useRef(value.eventDate); // comes back if "every week" is switched off again
+  const [other, setOther] = useState(before > 6);
+  const pickDate = other && !weekly && !!value.eventDate;
   return (
     <div className="form-grid">
-      <label className={`field span-2 ${req(value.eventName)}`}>
+      <label className={`field span-all ${req(value.eventName)}`}>
         <span className="field-label">Event name{required && ' *'}</span>
         <input className="input" value={value.eventName} onChange={(e) => set({ eventName: e.target.value })} placeholder="e.g. Women's Ministry Brunch" />
       </label>
-      <label className={`field span-2 ${req(value.ministry)}`}>
+      <label className={`field span-all ${req(value.ministry)}`}>
         <span className="field-label">Ministry or department{required && ' *'}</span>
         <input className="input" value={value.ministry} onChange={(e) => set({ ministry: e.target.value })} placeholder="e.g. Women's Ministry" />
       </label>
-      <label className={`field ${req(value.eventDate)}`}>
-        <span className="field-label">Event date{required && ' *'}</span>
-        <input className="input" type="date" value={value.eventDate} onChange={(e) => set({ eventDate: e.target.value })} />
+      <label className="check span-all">
+        <input type="checkbox" checked={weekly} onChange={(e) => {
+          if (e.target.checked) { wasDate.current = value.eventDate; set({ weekday: value.eventDate ? dayOf(value.eventDate).getDay() : 0, eventDate: '', setupDaysBefore: Math.min(before, 6) }); }
+          else set({ weekday: null, eventDate: wasDate.current });
+        }} />
+        <span>This happens every week</span>
       </label>
+      {weekly ? (
+        <label className="field">
+          <span className="field-label">Every</span>
+          <select className="input" value={value.weekday!} onChange={(e) => set({ weekday: Number(e.target.value) })}>
+            {WEEKDAYS.map((d, i) => <option key={d} value={i}>{d}</option>)}
+          </select>
+        </label>
+      ) : (
+        <label className={`field ${req(value.eventDate)}`}>
+          <span className="field-label">Event date{required && ' *'}</span>
+          <input className="input" type="date" value={value.eventDate} onChange={(e) => set({ eventDate: e.target.value })} />
+        </label>
+      )}
       <label className={`field ${req(value.startTime)}`}>
         <span className="field-label">Event starts{required && ' *'}</span>
         <input className="input" type="time" value={value.startTime}
           onChange={(e) => {
             const startTime = e.target.value;
-            set({ startTime, setupBy: value.setupByManual && value.setupBy ? value.setupBy : addHour(startTime, -1) });
+            set({ startTime, setupBy: value.setupBy && (value.setupByManual || before > 0) ? value.setupBy : addHour(startTime, -1) });
           }} />
+      </label>
+      <label className="field">
+        <span className="field-label">Set up day</span>
+        <select className="input" value={pickDate ? 'other' : before} onChange={(e) => {
+          if (e.target.value === 'other') { setOther(true); set({ setupDaysBefore: Math.max(7, before) }); }
+          else { setOther(false); set({ setupDaysBefore: Number(e.target.value) }); }
+        }}>
+          {setupDays(value).map(([n, text]) => <option key={n} value={n}>{text}</option>)}
+          {!weekly && value.eventDate && <option value="other">Another day…</option>}
+        </select>
       </label>
       <label className={`field ${req(value.setupBy)}`}>
         <span className="field-label">Set up by{required && ' *'}</span>
         <input className="input" type="time" value={value.setupBy} onChange={(e) => set({ setupBy: e.target.value, setupByManual: true })} />
-        <span className="hint">Defaults to 1 hour before the start</span>
+        {!value.setupByManual && !before && <span className="hint">1 hour before the start, unless you change it</span>}
       </label>
+      {pickDate && (
+        <label className="field span-all">
+          <span className="field-label">Set up on</span>
+          <input className="input" type="date" max={value.eventDate} value={shift(value.eventDate, -before)}
+            onChange={(e) => { if (e.target.value) set({ setupDaysBefore: Math.max(0, Math.round((dayOf(value.eventDate).getTime() - dayOf(e.target.value).getTime()) / 86400_000)) }); }} />
+        </label>
+      )}
       {showNotes && (
-        <label className="field span-2">
+        <label className="field span-all">
           <span className="field-label">Additional setup notes</span>
           <textarea className="input textarea" rows={4} value={value.notes} onChange={(e) => set({ notes: e.target.value })}
             placeholder={'One note per line, for example:\nLeave room near the stage\nKeep the main entrance clear'} />
@@ -58,18 +106,13 @@ export function EventFields({ value, onChange, showNotes = true, required = fals
 
 export function EventDialog({ store, onClose }: { store: EditorStore; onClose: () => void }) {
   const [v, setV] = useState(store.event);
-  const [name, setName] = useState(store.name);
   return (
     <Modal title="Event details" onClose={onClose} width={560}
       footer={<>
         <button className="btn" onClick={onClose}>Cancel</button>
-        <button className="btn btn-primary" onClick={() => { store.setEvent(v); if (name.trim() && name !== store.name) store.setName(name.trim()); onClose(); }}>Save details</button>
+        <button className="btn btn-primary" onClick={() => { store.setEvent(v); onClose(); }}>Save details</button>
       </>}>
-      <p className="muted small" style={{ marginTop: 0 }}>Everything here is optional while you work. It's required when you download the final setup sheet.</p>
-      <label className="field">
-        <span className="field-label">Diagram name</span>
-        <input className="input" value={name} onChange={(e) => setName(e.target.value)} />
-      </label>
+      <p className="muted small" style={{ marginTop: 0 }}>The event name is also how you find this diagram later. The rest can wait until you download the setup sheet.</p>
       <EventFields value={v} onChange={setV} />
     </Modal>
   );
@@ -78,7 +121,7 @@ export function EventDialog({ store, onClose }: { store: EditorStore; onClose: (
 // ---------------------------------------------------------------------------
 // Export flow: validate → details/notes → render → preview
 
-const REQUIRED: (keyof EventInfo)[] = ['eventName', 'ministry', 'eventDate', 'startTime', 'setupBy'];
+const missingFrom = (e: EventInfo) => (['eventName', 'ministry', 'startTime', 'setupBy'] as const).filter((k) => !e[k].trim()).length + (e.weekday == null && !e.eventDate ? 1 : 0);
 
 export function ExportFlow({ store, image, onClose }: { store: EditorStore; image: HTMLImageElement | null; onClose: () => void }) {
   const [step, setStep] = useState<'details' | 'rendering' | 'preview'>('details');
@@ -108,11 +151,11 @@ export function ExportFlow({ store, image, onClose }: { store: EditorStore; imag
 
   useEffect(() => () => { if (url) URL.revokeObjectURL(url); }, [url]);
 
-  const missing = REQUIRED.filter((k) => !String(ev[k] ?? '').trim());
-  const fileName = `${(ev.eventName || store.name).replace(/[^\w\- ]+/g, '').trim() || 'setup'}${ev.eventDate ? ' ' + ev.eventDate : ''}.png`;
+  const missing = missingFrom(ev);
+  const fileName = sheetFileName(ev, store.name);
 
   const generate = async () => {
-    if (missing.length) { setShowErrors(true); return; }
+    if (missing) { setShowErrors(true); return; }
     store.setEvent(ev);
     setStep('rendering');
     await document.fonts?.ready;
@@ -156,7 +199,7 @@ export function ExportFlow({ store, image, onClose }: { store: EditorStore; imag
           </button>
         </>}>
         <p className="muted small" style={{ marginTop: 0 }}>Check the event details for the facilities team. Notes are optional — leave them blank to skip.</p>
-        {showErrors && missing.length > 0 && <p className="error-text small">Please fill in the fields marked with *.</p>}
+        {showErrors && missing > 0 && <p className="error-text small">Please fill in the fields marked with *.</p>}
         <EventFields value={ev} onChange={setEv} required={showErrors} />
       </Modal>
     );

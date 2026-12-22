@@ -12,7 +12,7 @@ const startUrl = (s: SetupSummary) => `/new/${s.locationId}?setup=${s.id}`;
 export async function saveAsSetup(diagramId: string, suggested: string, locationId: string) {
   const name = await promptDialog({
     title: 'Save as a ready-made setup', label: 'Setup name', value: suggested, confirm: 'Save setup', placeholder: 'e.g. Sunday service',
-    message: `Anyone can start from it in ${roomLabel(locationId)}. It keeps the furniture, ministry and notes, but not the date and times. Changing your diagram later won't change the setup.`,
+    message: `Anyone can start from it in ${roomLabel(locationId)}. It keeps the furniture, ministry and notes, but not the event name, date and times. Changing your diagram later won't change the setup.`,
   });
   if (!name) return;
   const save = (replace: boolean) => api.saveSetup({ diagramId, name, replace });
@@ -55,7 +55,7 @@ export function SetupCard({ setup: s, user, showRoom, onStart }: { setup: SetupS
       } },
     ] : []),
   ];
-  const under = [s.seats ? `${s.seats} seats` : '', showRoom ? roomLabel(s.locationId) : ''].filter(Boolean).join(' · ');
+  const under = [s.seats ? `${s.seats} seat${s.seats === 1 ? '' : 's'}` : '', showRoom ? roomLabel(s.locationId) : ''].filter(Boolean).join(' · ');
   return (
     <div className={`setup ${user.role === 'manager' ? 'managed' : ''}`} onContextMenu={(e) => { e.preventDefault(); showMenu(e.clientX, e.clientY, items); }}>
       <button className="quick-room" onClick={start} title={`Start a new diagram from “${s.name}”`}>

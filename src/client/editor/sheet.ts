@@ -1,7 +1,9 @@
 // Builds the standardized facilities setup sheet (PNG) and dashboard thumbnails.
 import type { DiagramItem, EventInfo, MapConfig } from '../../shared/types';
+import { chairsPerTable, hasChairs, isBuiltIn, isFixed, tableId } from '../../shared/builtins';
 import { countSeats, countUsage, type ResourceLookup } from '../../shared/geometry';
 import { ROOMS_BY_ID } from '../../shared/locations';
+import { dayOf, isoDay, WEEKDAYS } from '../ui/dates';
 import { drawItem, FONT } from './render';
 
 const imageCache = new Map<string, Promise<HTMLImageElement>>();
@@ -56,26 +58,50 @@ const plural = (name: string, n: number) => {
 
 /** Human-readable list of what facilities needs to set up. */
 export function resourceSummary(items: DiagramItem[], lookup: ResourceLookup) {
+  // tables that belong to the room are already there; only their chairs may need doing
+  const room = items.filter(isBuiltIn), kids = room.filter((i) => !isFixed(i));
   const used = countUsage(items, lookup);
+  for (const i of room) {
+    const id = tableId(i.resourceId), left = (used.get(id) ?? 0) - 1;
+    if (left > 0) used.set(id, left); else used.delete(id);
+  }
+  for (const id of [...used.keys()]) if (lookup(id)?.stays) used.delete(id);
+  const away = room.filter((i) => isFixed(i) && !hasChairs(i)).reduce((n, i) => n + chairsPerTable(i), 0);
   const lines = [...used.entries()]
     .map(([id, n]) => ({ n, name: lookup(id)?.name ?? 'Item' }))
     .sort((a, b) => b.n - a.n || a.name.localeCompare(b.name))
     .map(({ n, name }) => `${n} ${plural(name, n)}`);
+  if (away) lines.push(`Take away ${away} South Lobby chairs`);
   // explain prebuilt arrangements so the counts make sense
   const combos = new Map<string, number>();
-  for (const it of items) if (it.type === 'resource') {
+  for (const it of items) if (it.type === 'resource' && !isBuiltIn(it)) {
     const d = lookup(it.resourceId);
     if (d?.parts?.length) combos.set(d.name, (combos.get(d.name) ?? 0) + 1);
   }
   const notes = [...combos.entries()].map(([name, n]) => `Includes ${n} × ${name}`);
-  return { lines, notes, seats: countSeats(items, lookup), total: [...used.values()].reduce((a, b) => a + b, 0) };
+  if (kids.length) notes.push(`The ${kids.length} kids tables are always in this room`);
+  return { lines, notes, seats: countSeats(items, lookup), total: [...used.values()].reduce((a, b) => a + b, 0) + away };
 }
 
-export function formatDate(d: string) {
+export function formatDate(d: string, short = false) {
   if (!d) return '—';
-  const [y, m, day] = d.split('-').map(Number);
-  return new Date(y, m - 1, day).toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' });
+  return dayOf(d).toLocaleDateString(undefined, short ? { weekday: 'short', month: 'short', day: 'numeric' } : { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' });
 }
+/** "Every Sunday", the date, or nothing yet. */
+export const eventWhen = (e: EventInfo) => (e.weekday != null ? `Every ${WEEKDAYS[e.weekday]}` : e.eventDate ? formatDate(e.eventDate) : '');
+/** Follows "Set up by": just the time when it's the same day, otherwise the day too. */
+export function setupWhen(e: EventInfo) {
+  const n = e.setupDaysBefore ?? 0, time = formatTime(e.setupBy);
+  if (!n) return time;
+  if (e.weekday != null) return `${time} on ${WEEKDAYS[(((e.weekday - n) % 7) + 7) % 7]}`;
+  if (!e.eventDate) return `${time} ${n === 1 ? 'the day before' : `${n} days before`}`;
+  const d = dayOf(e.eventDate);
+  d.setDate(d.getDate() - n);
+  return `${time} on ${formatDate(isoDay(d), true)}`;
+}
+export const sheetFileName = (e: EventInfo, name: string) =>
+  `${`${e.eventName || name}`.replace(/[^\w\- ]+/g, '').trim() || 'setup'}${e.weekday != null ? ` ${WEEKDAYS[e.weekday]}s` : e.eventDate ? ` ${e.eventDate}` : ''}.png`;
+
 export function formatTime(t: string) {
   if (!t) return '—';
   const [h, m] = t.split(':').map(Number);
@@ -127,7 +153,7 @@ export function renderSheet(s: SheetInput): HTMLCanvasElement {
   const colW = (innerW - M) / 2;
   const notes = s.event.notes.trim();
   const noteLines = notes ? notes.split('\n').filter(Boolean).flatMap((l) => wrap(meas, '•  ' + l.replace(/^[-•*]\s*/, ''), colW)) : ['None'];
-  const resLines = summary.lines.length ? [...summary.lines.map((l) => '•  ' + l), ...summary.notes.map((n) => '   ' + n)] : ['No furniture — room should be cleared'];
+  const resLines = summary.lines.length ? [...summary.lines.map((l) => '•  ' + l), ...summary.notes.map((n) => '   ' + n)] : [summary.notes.length ? 'No extra furniture' : 'No furniture — room should be cleared', ...summary.notes.map((n) => '   ' + n)];
   const lineH = u * 2.15;
   const bottomH = u * 4 + Math.max(resLines.length, noteLines.length) * lineH + u * 2;
 
@@ -155,9 +181,9 @@ export function renderSheet(s: SheetInput): HTMLCanvasElement {
     ['Ministry / Department', s.event.ministry || '—'],
     ['Campus', room?.campusName ?? '—'],
     ['Room', room ? [...room.path.slice(1), room.name].join(' · ') : '—'],
-    ['Event date', formatDate(s.event.eventDate)],
+    [s.event.weekday != null ? 'Weekly event' : 'Event date', eventWhen(s.event) || '—'],
     ['Event starts', formatTime(s.event.startTime)],
-    ['Set up by', formatTime(s.event.setupBy)],
+    ['Set up by', setupWhen(s.event)],
   ];
   const cols = 3;
   const fw = innerW / cols;
@@ -210,7 +236,7 @@ export function renderSheet(s: SheetInput): HTMLCanvasElement {
   ctx.beginPath(); ctx.moveTo(M, y + u); ctx.lineTo(W - M, y + u); ctx.stroke();
   ctx.fillStyle = '#9a978d';
   ctx.font = `500 ${u * 1.05}px ${FONT}`;
-  ctx.fillText(`${s.diagramName}  ·  Generated ${new Date().toLocaleString()}`, M, y + u * 3);
+  ctx.fillText(`${room ? `${[...room.path.slice(1), room.name].join(' · ')}  ·  ` : ''}Generated ${new Date().toLocaleString()}`, M, y + u * 3);
   return canvas;
 }
 

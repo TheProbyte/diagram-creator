@@ -30,6 +30,21 @@ export function PeoplePage({ user, onSignOut }: { user: User; onSignOut: () => v
     setBusy('');
   };
 
+  const remove = async (p: Person) => {
+    const who = p.name || p.email, n = p.diagrams;
+    if (!(await confirmDialog({
+      title: `Delete ${who}?`, confirm: 'Delete person', danger: true,
+      message: <><p>{p.email}</p><p>{n ? `Their ${n === 1 ? 'diagram is' : `${n} diagrams are`} deleted too, for good. ` : ''}Any reports they sent are deleted as well. This can't be undone.</p><p>If they sign in again, they start over with an empty account.</p></>,
+    }))) return;
+    setBusy(p.id);
+    try {
+      await api.deletePerson(p.id);
+      setList((l) => l?.filter((x) => x.id !== p.id) ?? null);
+      toast(`${who} was deleted.`, 'success');
+    } catch (e: any) { toast(e.message, 'error', 5000); }
+    setBusy('');
+  };
+
   const needle = q.trim().toLowerCase();
   const shown = list?.filter((p) => `${p.name} ${p.email}`.toLowerCase().includes(needle)) ?? [];
   return (
@@ -50,6 +65,7 @@ export function PeoplePage({ user, onSignOut }: { user: User; onSignOut: () => v
                 showMenu(e.clientX, e.clientY, [
                   { label: on ? 'Remove manager access' : 'Make manager', icon: 'users', disabled: fixed, onSelect: () => setManager(p, !on) },
                   { label: 'Copy email address', icon: 'copy', onSelect: () => { navigator.clipboard.writeText(p.email).then(() => toast('Email copied.'), () => toast(p.email)); } },
+                  ...(fixed ? [] : ['divider' as const, { label: 'Delete person…', icon: 'trash' as const, danger: true, onSelect: () => remove(p) }]),
                 ]);
               }}>
                 <span className="avatar">{(p.name || p.email).slice(0, 1).toUpperCase()}</span>
@@ -62,6 +78,7 @@ export function PeoplePage({ user, onSignOut }: { user: User; onSignOut: () => v
                   aria-label={`Manager access for ${p.name || p.email}`} title={me ? "You can't turn off your own access. Another manager can." : p.fixed ? 'Always a manager (site settings)' : undefined}>
                   <span>Manager</span><i />
                 </button>
+                <button className="icon-btn person-del" disabled={fixed || busy === p.id} aria-label={`Delete ${p.name || p.email}`} title={me ? "You can't delete yourself" : p.fixed ? 'Always a manager (site settings)' : 'Delete this person'} onClick={() => remove(p)}><Icon name="trash" size={18} /></button>
               </li>
             );
           })}

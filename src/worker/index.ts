@@ -333,12 +333,12 @@ async function bumpConfigVersion(env: Env, locationId: string, userId: string) {
 
 interface DiagramRow {
   id: string; owner_id: string; name: string; location_id: string; event_json: string; doc_json: string;
-  event_date: string | null; version: number; created_at: number; updated_at: number; thumb_version: number;
+  event_date: string | null; weekday: number | null; version: number; created_at: number; updated_at: number; thumb_version: number;
   share_token: string | null; share_copies: number;
 }
 
 const summary = (r: DiagramRow) => ({
-  id: r.id, name: r.name, locationId: r.location_id, eventDate: r.event_date, createdAt: r.created_at,
+  id: r.id, name: r.name, locationId: r.location_id, eventDate: r.event_date, weekday: r.weekday ?? null, createdAt: r.created_at,
   updatedAt: r.updated_at, version: r.version, thumbVersion: r.thumb_version, shared: !!r.share_token,
 });
 
@@ -346,7 +346,7 @@ const full = (r: DiagramRow) => ({ ...summary(r), ownerId: r.owner_id, event: JS
 
 async function ownDiagram(env: Env, user: User, id: string): Promise<DiagramRow> {
   const row = await env.DB.prepare(
-    `SELECT id, owner_id, name, location_id, event_json, doc_json, event_date, version, created_at, updated_at, thumb_version, share_token, share_copies FROM diagrams WHERE id = ? AND deleted_at IS NULL`,
+    `SELECT id, owner_id, name, location_id, event_json, doc_json, event_date, json_extract(event_json, '$.weekday') AS weekday, version, created_at, updated_at, thumb_version, share_token, share_copies FROM diagrams WHERE id = ? AND deleted_at IS NULL`,
   ).bind(id).first<DiagramRow>();
   if (!row || row.owner_id !== user.id) throw new HttpError(404, 'Diagram not found.');
   return row;
@@ -551,7 +551,7 @@ route('DELETE', '/api/rooms/:id/snapshots/:sid', async (req, env, p) => {
 route('GET', '/api/diagrams', async (req, env) => {
   const user = await requireUser(req, env);
   const rows = await env.DB.prepare(
-    `SELECT id, owner_id, name, location_id, '' AS event_json, '' AS doc_json, event_date, version, created_at, updated_at, thumb_version, share_token
+    `SELECT id, owner_id, name, location_id, '' AS event_json, '' AS doc_json, event_date, json_extract(event_json, '$.weekday') AS weekday, version, created_at, updated_at, thumb_version, share_token
      FROM diagrams WHERE owner_id = ? AND deleted_at IS NULL ORDER BY updated_at DESC`,
   ).bind(user.id).all<DiagramRow>();
   return json({ diagrams: rows.results.map(summary) });
@@ -580,6 +580,18 @@ route('PUT', '/api/people/:id/role', async (req, env, p) => {
   if (!who) throw new HttpError(404, 'That person was not found.');
   if (!manager && isManagerEmail(who.email, env)) throw new HttpError(400, 'This person is always a manager (site settings).');
   await env.DB.prepare(`UPDATE users SET role = ? WHERE id = ?`).bind(manager ? 'manager' : 'user', p.id).run();
+  return json({ ok: true });
+});
+
+route('DELETE', '/api/people/:id', async (req, env, p) => {
+  const user = await requireUser(req, env);
+  requireManager(user);
+  if (p.id === user.id) throw new HttpError(400, "You can't delete yourself. Another manager can.");
+  const who = await env.DB.prepare(`SELECT email FROM users WHERE id = ? AND id <> ?`).bind(p.id, SHARED_USER).first<{ email: string }>();
+  if (!who) throw new HttpError(404, 'That person was not found.');
+  if (isManagerEmail(who.email, env)) throw new HttpError(400, 'This person is always a manager (site settings).');
+  // their sign-ins, diagrams and reports go with them (ON DELETE CASCADE); setups they saved for everyone stay
+  await env.DB.prepare(`DELETE FROM users WHERE id = ?`).bind(p.id).run();
   return json({ ok: true });
 });
 
@@ -666,7 +678,7 @@ route('PATCH', '/api/diagrams/:id', async (req, env, p) => {
   const user = await requireUser(req, env);
   const b = await body<{ name?: string }>(req);
   const cur = await ownDiagram(env, user, p.id);
-  const res = await env.DB.prepare(`UPDATE diagrams SET name = ?, version = version + 1, updated_at = ? WHERE id = ? RETURNING version`)
+  const res = await env.DB.prepare(`UPDATE diagrams SET name = ?1, event_json = json_set(event_json, '$.eventName', ?1), version = version + 1, updated_at = ?2 WHERE id = ?3 RETURNING version`)
     .bind(cleanName(b.name, cur.name), now(), p.id).first<{ version: number }>();
   return json({ version: res!.version });
 });
@@ -676,10 +688,16 @@ route('POST', '/api/diagrams/:id/duplicate', async (req, env, p) => {
   const cur = await ownDiagram(env, user, p.id);
   const id = newId();
   const t = now();
+  // "Brunch (copy)", then "Brunch (copy 2)", never "Brunch (copy) (copy)"
+  const base = cur.name.replace(/( \(copy( \d+)?\))+$/, '').slice(0, 105);
+  const { results } = await env.DB.prepare(`SELECT name FROM diagrams WHERE owner_id = ? AND deleted_at IS NULL`).bind(user.id).all<{ name: string }>();
+  const taken = new Set(results.map((r) => r.name));
+  let name = `${base} (copy)`;
+  for (let n = 2; taken.has(name); n++) name = `${base} (copy ${n})`;
   await env.DB.prepare(
     `INSERT INTO diagrams (id, owner_id, name, location_id, event_json, doc_json, event_date, version, created_at, updated_at, thumb, thumb_version)
      SELECT ?, owner_id, ?, location_id, event_json, doc_json, event_date, 1, ?, ?, thumb, CASE WHEN thumb IS NULL THEN 0 ELSE 1 END FROM diagrams WHERE id = ?`,
-  ).bind(id, cleanName(`${cur.name} (copy)`, 'Copy'), t, t, p.id).run();
+  ).bind(id, name, t, t, p.id).run();
   return json({ diagram: summary(await ownDiagram(env, user, id)) });
 });
 
@@ -834,7 +852,7 @@ route('GET', '/api/trash', async (req, env) => {
   const user = await requireUser(req, env);
   await env.DB.prepare(`DELETE FROM diagrams WHERE deleted_at IS NOT NULL AND deleted_at < ?`).bind(now() - TRASH_MS).run();
   const rows = await env.DB.prepare(
-    `SELECT id, owner_id, name, location_id, '' AS event_json, '' AS doc_json, event_date, version, created_at, updated_at, thumb_version, share_token, deleted_at
+    `SELECT id, owner_id, name, location_id, '' AS event_json, '' AS doc_json, event_date, json_extract(event_json, '$.weekday') AS weekday, version, created_at, updated_at, thumb_version, share_token, deleted_at
      FROM diagrams WHERE owner_id = ? AND deleted_at IS NOT NULL ORDER BY deleted_at DESC`,
   ).bind(user.id).all<DiagramRow & { deleted_at: number }>();
   return json({ diagrams: rows.results.map((r) => ({ ...summary(r), deletedAt: r.deleted_at, expiresAt: r.deleted_at + TRASH_MS })) });

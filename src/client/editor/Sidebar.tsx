@@ -1,16 +1,17 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { ResourceDef, ShapeItem, TextItem } from '../../shared/types';
+import { chairsPerTable, hasChairs, isBuiltIn, isFixed, tableId } from '../../shared/builtins';
 import { resourceCost } from '../../shared/geometry';
 import { Icon } from '../ui/Icon';
 import { menuUnder, showMenu } from '../ui/dialogs';
-import { EaseHeight, Reveal } from '../ui/motion';
+import { EaseHeight, Reveal, Segmented } from '../ui/motion';
 import { openReport } from '../ui/ReportDialog';
-import { NumberSlider } from '../ui/NumberSlider';
+import { ColorField, SliderField } from '../ui/fields';
 import { resourcePreview } from './render';
 import type { EditorStore } from './store';
 import { fmtFeet } from './snapping';
 import type { EditorController } from './controller';
-import { formatDate, formatTime } from './sheet';
+import { eventWhen, formatTime, setupWhen } from './sheet';
 
 /** On phones the panel is a sheet that shows one thing at a time (`only`). */
 export function Sidebar({ store, ctl, isManager, only }: { store: EditorStore; ctl: EditorController; isManager: boolean; only?: 'add' | 'item' }) {
@@ -18,13 +19,30 @@ export function Sidebar({ store, ctl, isManager, only }: { store: EditorStore; c
   if (store.mode === 'resourceEdit') return <ResourceEditPanel store={store} ctl={ctl} />;
   const sel = store.selectedItems;
   if (only === 'item') return <div className="sidebar-inner">{sel.length > 0 && <SelectionSettings store={store} ctl={ctl} isManager={isManager} />}</div>;
-  if (only === 'add') return <div className="sidebar-inner"><AddSection store={store} ctl={ctl} /><ResourceGrid store={store} ctl={ctl} isManager={isManager} /></div>;
+  if (only === 'add') return <div className="sidebar-inner"><AddSection store={store} ctl={ctl} /><AlwaysHere store={store} /><ResourceGrid store={store} ctl={ctl} isManager={isManager} /></div>;
   return (
     <div className="sidebar-inner">
       <AddSection store={store} ctl={ctl} />
       <EaseHeight>{sel.length > 0 ? <SelectionSettings key="sel" store={store} ctl={ctl} isManager={isManager} /> : <EventCard key="event" store={store} ctl={ctl} />}</EaseHeight>
+      <AlwaysHere store={store} />
       <ResourceGrid store={store} ctl={ctl} isManager={isManager} />
     </div>
+  );
+}
+
+/** Tables that belong to the room. Their chairs are the one thing to decide. */
+function AlwaysHere({ store }: { store: EditorStore }) {
+  const tables = store.roomTables;
+  if (!tables.length || store.selectedItems.some(isBuiltIn)) return null; // a selected table has its own switch
+  const lobby = isFixed(tables[0]), on = tables.every(hasChairs), some = tables.some(hasChairs);
+  return (
+    <section className="side-section always">
+      <button className="switch-row" role="switch" aria-checked={on} onClick={() => store.setChairs(tables, !on)}>
+        <span><b>{lobby ? 'South Lobby chairs' : 'Kids chairs at both tables'}</b>
+          <small>{lobby ? (some ? 'Turn off if your event needs them gone' : 'The crew will take the 16 chairs away') : 'Or click one table to do just that side'}</small></span>
+        <i />
+      </button>
+    </section>
   );
 }
 
@@ -40,9 +58,16 @@ function AddSection({ store, ctl }: { store: EditorStore; ctl: EditorController 
           { label: 'Rectangle', icon: 'square', shortcut: 'R', onSelect: () => ctl.addShape('rect') },
           { label: 'Circle', icon: 'circle', shortcut: 'C', onSelect: () => ctl.addShape('ellipse') },
           { label: 'Triangle', icon: 'triangle', onSelect: () => ctl.addShape('triangle') },
-          { label: 'Line', icon: 'line', shortcut: 'L', onSelect: () => ctl.addShape('line') },
         ])}>
           <Icon name="shapes" size={18} /> Shape
+        </button>
+        <button className="btn add-btn" onClick={(e) => menuUnder(e.currentTarget, [
+          { label: 'Straight arrow', icon: 'arrow', shortcut: 'E', onSelect: () => ctl.addArrow('arrow') },
+          { label: 'Curved arrow', icon: 'arrowCurved', shortcut: 'Shift+E', onSelect: () => ctl.addArrow('curved') },
+          { label: 'Arrow on both ends', icon: 'arrowBoth', onSelect: () => ctl.addArrow('both') },
+          { label: 'Plain line', icon: 'line', shortcut: 'L', onSelect: () => ctl.addShape('line') },
+        ])}>
+          <Icon name="arrow" size={18} /> Arrow
         </button>
         <button className="btn add-btn" title="Add rows of chairs or tables, evenly spaced (W)" onClick={() => ctl.makeRows()}>
           <Icon name="rows" size={18} /> Rows
@@ -57,7 +82,7 @@ function AddSection({ store, ctl }: { store: EditorStore; ctl: EditorController 
 
 function EventCard({ store, ctl }: { store: EditorStore; ctl: EditorController }) {
   const e = store.event;
-  const empty = !e.eventName && !e.eventDate;
+  const empty = !e.eventName && !eventWhen(e);
   return (
     <section className="side-section">
       {!empty && <h3 className="side-title">Event details</h3>}
@@ -66,8 +91,8 @@ function EventCard({ store, ctl }: { store: EditorStore; ctl: EditorController }
           <>
             <div className="event-name">{e.eventName || 'Untitled event'}</div>
             {e.ministry && <div className="muted small">{e.ministry}</div>}
-            {e.eventDate && <div className="small"><Icon name="calendar" size={14} /> {formatDate(e.eventDate)}</div>}
-            {e.startTime && <div className="small muted">Starts {formatTime(e.startTime)} · Set up by {formatTime(e.setupBy)}</div>}
+            {eventWhen(e) && <div className="small"><Icon name={e.weekday != null ? 'repeat' : 'calendar'} size={14} /> {eventWhen(e)}</div>}
+            {e.startTime && <div className="small muted">Starts {formatTime(e.startTime)}{e.setupBy && <> · Set up by {setupWhen(e)}</>}</div>}
           </>
         )}
         <button className={`btn btn-sm ${empty ? 'btn-block' : ''}`} onClick={() => ctl.editEvent()}><Icon name={empty ? 'calendar' : 'edit'} size={15} /> {empty ? 'Add event details' : 'Edit details'}</button>
@@ -85,6 +110,13 @@ function SelectionSettings({ store, ctl, isManager }: { store: EditorStore; ctl:
   const f = store.frame;
   const [more, setMoreState] = useState(() => localStorage.getItem('np-more') === '1');
   const setMore = (v: boolean) => { localStorage.setItem('np-more', v ? '1' : ''); setMoreState(v); };
+  if (sel.some(isFixed)) return (
+    <section className="side-section">
+      <h3 className="side-title">South Lobby Table</h3>
+      <p className="muted small">This table always stays here. Things can go on top of it.</p>
+      <ChairSwitch store={store} />
+    </section>
+  );
   if (store.selectionLocked) return (
     <section className="side-section">
       <h3 className="side-title"><Icon name="lock" size={15} /> Locked in place</h3>
@@ -95,19 +127,22 @@ function SelectionSettings({ store, ctl, isManager }: { store: EditorStore; ctl:
   return (
     <section className="side-section">
       <h3 className="side-title">
-        {single ? (single.type === 'text' ? 'Text' : single.type === 'shape' ? 'Shape' : store.lookup(single.resourceId)?.name ?? 'Item') : `${sel.length} items selected`}
+        {single ? (single.type === 'text' ? 'Text' : single.type === 'shape' ? (single.shape !== 'line' ? 'Shape' : single.tipStart || single.tipEnd ? 'Arrow' : 'Line') : store.lookup(single.resourceId)?.name ?? 'Item') : `${sel.length} items selected`}
         {store.selectionIsGroup && <span className="badge">Group</span>}
       </h3>
       {single?.type === 'text' && <TextSettings store={store} item={single} ctl={ctl} />}
       {single?.type === 'shape' && <ShapeSettings store={store} item={single} />}
-      {single?.type === 'resource' && <ResourceInfo store={store} def={store.lookup(single.resourceId)} />}
+      {single?.type === 'resource' && (isBuiltIn(single)
+        ? <p className="muted small">Always in this room. Drag it anywhere on the floor.</p>
+        : <ResourceInfo store={store} def={store.lookup(single.resourceId)} />)}
+      <ChairSwitch store={store} />
 
       <button className="more-toggle" aria-expanded={more} onClick={() => setMore(!more)}>
         <Icon name="chevronRight" size={16} /> More options
       </button>
       <Reveal open={more}>
         <div className="more-body">
-          {f && (single?.type !== 'shape' || single.shape !== 'line') && (
+          {f && (
             <div className="field-row">
               <label className="field compact">
                 <span className="field-label">Rotation</span>
@@ -121,11 +156,11 @@ function SelectionSettings({ store, ctl, isManager }: { store: EditorStore; ctl:
             </div>
           )}
           {isManager && single?.type === 'resource' && (
-            <button className="btn btn-sm btn-block" title="Change its size, color or quantity for everyone using this room" onClick={() => ctl.startResourceEdit(single.resourceId)}>
+            <button className="btn btn-sm btn-block" title="Change its size, color or quantity for everyone using this room" onClick={() => ctl.startResourceEdit(tableId(single.resourceId))}>
               <Icon name="edit" size={15} /> Edit resource <span className="badge">Manager</span>
             </button>
           )}
-          {isManager && sel.length > 1 && allResources && (
+          {isManager && sel.length > 1 && allResources && !sel.some(isBuiltIn) && (
             <button className="btn btn-sm btn-block" title="Save this arrangement as one furniture item for this room" onClick={() => ctl.saveAsComposite()}>
               <Icon name="package" size={15} /> Save as room resource <span className="badge">Manager</span>
             </button>
@@ -133,6 +168,18 @@ function SelectionSettings({ store, ctl, isManager }: { store: EditorStore; ctl:
         </div>
       </Reveal>
     </section>
+  );
+}
+
+/** Kids tables (and the South Lobby ones): put the chairs around them, or take them away. */
+function ChairSwitch({ store }: { store: EditorStore }) {
+  const tables = store.chairTables;
+  if (!tables.length || tables.length !== store.selection.length) return null;
+  const on = tables.every(hasChairs), n = chairsPerTable(tables[0] as Parameters<typeof chairsPerTable>[0]);
+  return (
+    <button className="switch-row boxed" role="switch" aria-checked={on} onClick={() => store.setChairs(tables, !on)}>
+      <span><b>{isFixed(tables[0]) ? 'Chairs' : 'Kids chairs'}</b><small>{n} around {tables.length > 1 ? 'each table' : 'this table'}. They move with it.</small></span><i />
+    </button>
   );
 }
 
@@ -200,9 +247,9 @@ function TextSettings({ store, item, ctl }: { store: EditorStore; item: TextItem
         <label className="check">
           <input type="checkbox" checked={item.showBackground} onChange={(e) => upd({ showBackground: e.target.checked })} /> Show background
         </label>
-        <NumberSlider label="Opacity" value={Math.round(item.opacity * 100)} min={5} max={100} suffix="%"
-          onChange={(v) => prev({ opacity: v / 100 })} onCommit={() => store.commitPreview()} />
       </div>
+      <SliderField label="Opacity" value={Math.round(item.opacity * 100)} min={5} max={100} suffix="%"
+        onChange={(v) => prev({ opacity: v / 100 })} onCommit={() => store.commitPreview()} />
       <button className="btn btn-sm btn-ghost" onClick={() => ctl.editText(item.id)}><Icon name="edit" size={15} /> Edit on map</button>
     </div>
   );
@@ -214,32 +261,48 @@ function ShapeSettings({ store, item }: { store: EditorStore; item: ShapeItem })
   const ppf = store.ppf;
   const ft = (px: number) => Math.round((px / ppf) * 10) / 10;
   const isLine = item.shape === 'line';
+  const tips = item.tipStart && item.tipEnd ? 'both' : item.tipStart || item.tipEnd ? 'one' : 'none';
+  const curved = !!item.bendX || !!item.bendY;
+  const most = Math.min(item.width, item.height) / 2; // fully round corners
   return (
     <div className="settings">
-      <div className="field-row">
-        <label className="field compact color-field">
-          <span className="field-label">{isLine ? 'Color' : 'Fill'}</span>
-          <input type="color" value={item.fill} onChange={(e) => upd({ fill: e.target.value }, 'fill')} />
-        </label>
-        <NumberSlider label="Opacity" value={Math.round(item.opacity * 100)} min={5} max={100} suffix="%"
-          onChange={(v) => prev({ opacity: v / 100 })} onCommit={() => store.commitPreview()} />
-        {(item.shape === 'rect' || item.shape === 'triangle') && (
-          <NumberSlider label="Corners" value={Math.round((item.cornerRadius / ppf) * 12)} min={0} max={Math.max(1, Math.round((Math.min(item.width, item.height) / 2 / ppf) * 12))} suffix="″"
-            onChange={(v) => prev({ cornerRadius: (v / 12) * ppf })} onCommit={() => store.commitPreview()} />
-        )}
-      </div>
-      <div className="field-row">
+      <ColorField label="Color" value={item.fill} onPick={(fill) => upd({ fill })} onChange={(fill) => upd({ fill }, 'fill')} />
+      {isLine && <>
+        <div className="field">
+          <span className="field-label">Arrow points</span>
+          <div className="with-btn">
+            <Segmented label="Arrow points" value={tips} options={[['none', 'None'], ['one', 'One end'], ['both', 'Both']]}
+              onChange={(v) => upd({ tipStart: v === 'both' || (v === 'one' && !!item.tipStart && !item.tipEnd), tipEnd: v !== 'none' && !(v === 'one' && item.tipStart && !item.tipEnd) })} />
+            <button className="btn btn-sm" disabled={tips !== 'one'} title="Point the other way" aria-label="Point the other way" onClick={() => upd({ tipStart: item.tipEnd, tipEnd: item.tipStart })}><Icon name="swap" size={16} /></button>
+          </div>
+        </div>
+        <div className="field">
+          <span className="field-label">Line</span>
+          <Segmented label="Line" value={curved ? 'curved' : 'straight'} options={[['straight', 'Straight'], ['curved', 'Curved']]}
+            onChange={(v) => { if ((v === 'curved') !== curved) upd(v === 'curved' ? { bendX: 0, bendY: -item.width * 0.28 } : { bendX: undefined, bendY: undefined }); }} />
+          <span className="hint">Drag the blue dot in the middle to bend it, and the ends to point it.</span>
+        </div>
+        <SliderField label="Thickness" value={Math.max(1, Math.round((item.height / ppf) * 12))} min={1} max={36} suffix="″"
+          onChange={(v) => prev({ height: (v / 12) * ppf })} onCommit={() => store.commitPreview()} />
+      </>}
+      {(item.shape === 'rect' || item.shape === 'triangle') && (
+        <SliderField label="Round corners" value={Math.round(Math.min(1, item.cornerRadius / most) * 100)} min={0} max={100} suffix="%"
+          onChange={(v) => prev({ cornerRadius: (v / 100) * most })} onCommit={() => store.commitPreview()} />
+      )}
+      <SliderField label="Opacity" value={Math.round(item.opacity * 100)} min={5} max={100} suffix="%"
+        onChange={(v) => prev({ opacity: v / 100 })} onCommit={() => store.commitPreview()} />
+      {!isLine && <div className="field-row">
         <label className="field compact">
-          <span className="field-label">{isLine ? 'Length (ft)' : 'Width (ft)'}</span>
+          <span className="field-label">Width (ft)</span>
           <input className="input input-sm" type="number" min={0.1} step={0.5} value={ft(item.width)}
             onChange={(e) => { const v = Number(e.target.value); if (v > 0) upd({ width: v * ppf }, 'w'); }} />
         </label>
         <label className="field compact">
-          <span className="field-label">{isLine ? 'Thickness (in)' : 'Height (ft)'}</span>
-          <input className="input input-sm" type="number" min={0.1} step={isLine ? 1 : 0.5} value={isLine ? Math.round((item.height / ppf) * 12 * 10) / 10 : ft(item.height)}
-            onChange={(e) => { const v = Number(e.target.value); if (v > 0) upd({ height: isLine ? (v / 12) * ppf : v * ppf }, 'h'); }} />
+          <span className="field-label">Height (ft)</span>
+          <input className="input input-sm" type="number" min={0.1} step={0.5} value={ft(item.height)}
+            onChange={(e) => { const v = Number(e.target.value); if (v > 0) upd({ height: v * ppf }, 'h'); }} />
         </label>
-      </div>
+      </div>}
     </div>
   );
 }
@@ -248,7 +311,7 @@ function ShapeSettings({ store, item }: { store: EditorStore; item: ShapeItem })
 
 function ResourceGrid({ store, ctl, isManager }: { store: EditorStore; ctl: EditorController; isManager: boolean }) {
   const usage = store.usage;
-  const resources = store.room.resources;
+  const resources = store.furniture;
   const [q, setQ] = useState('');
   const mine = (id: string) => store.items.filter((i) => i.type === 'resource' && i.resourceId === id && !i.locked).map((i) => i.id);
   const shown = useMemo(() => resources.filter((r) => r.name.toLowerCase().includes(q.trim().toLowerCase())), [resources, q]);
@@ -355,9 +418,9 @@ function ResourceEditPanel({ store, ctl }: { store: EditorStore; ctl: EditorCont
                 <span className="field-label">Color</span>
                 <input type="color" value={d.color} onChange={(e) => set({ color: e.target.value })} />
               </label>
-              <NumberSlider label="Opacity" value={Math.round(d.opacity * 100)} min={5} max={100} suffix="%" onChange={(v) => set({ opacity: v / 100 })} />
-              <NumberSlider label="Corners" value={Math.round(d.cornerRadius * 12)} min={0} max={Math.max(1, Math.round(Math.min(d.width, d.height) * 6))} suffix="″" onChange={(v) => set({ cornerRadius: v / 12 })} />
             </div>
+            <SliderField label="Opacity" value={Math.round(d.opacity * 100)} min={5} max={100} suffix="%" onChange={(v) => set({ opacity: v / 100 })} />
+            {d.shape !== 'circle' && d.shape !== 'half' && <SliderField label="Round corners" value={Math.round(d.cornerRadius * 12)} min={0} max={Math.max(1, Math.round(Math.min(d.width, d.height) * 6))} suffix="″" onChange={(v) => set({ cornerRadius: v / 12 })} />}
             <label className="field compact">
               <span className="field-label">Quantity available in this room</span>
               <input className="input input-sm" type="number" min={0} step={1} placeholder="No limit" value={d.quantity ?? ''} onChange={(e) => set({ quantity: e.target.value === '' ? null : Math.max(0, Math.round(Number(e.target.value) || 0)) })} />

@@ -9,7 +9,7 @@ import { Segmented } from '../ui/motion';
 import type { CanvasEngine } from './engine';
 import { furnitureList, Stepper } from './RowsDialog';
 import { fmtFeet } from './snapping';
-import { MAX_FILL, type EditorStore } from './store';
+import { MAX_AT_ONCE, type EditorStore } from './store';
 
 const TURNS = ['up', 'right', 'down', 'left'];
 
@@ -44,7 +44,7 @@ export function FillPanel({ store, engine, startWith, onPlaced }: { store: Edito
       if (last && key.every((k, i) => k === last!.key[i])) return false;
       const r = def ? store.planFill(def.id, { aisles: chair ? aisles : 0, aisleWidth: 4, turn: turn * 90, gap: table ? gapFor(def, store.tableSpace, store.lookup) : chair ? { x: 0.25, y: rowGap } : { x: gap, y: gap } }) : { items: [], skipped: 0 };
       last = { key, skipped: r.skipped };
-      const over = r.items.length > MAX_FILL;
+      const over = r.items.length > MAX_AT_ONCE;
       store.fillPreview = over ? [] : r.items;
       store.fillText = !b || !def ? '' : over ? `${r.items.length} is too many` : describe(def, r.items.length, countSeats(r.items, store.lookup), table);
       result.skipped = r.skipped;
@@ -82,7 +82,7 @@ export function FillPanel({ store, engine, startWith, onPlaced }: { store: Edito
           </select>
         </label>
         {table && <div className="field fill-space"><span className="field-label">Space between tables</span><TableSpace store={store} /></div>}
-        {chair && <div className="field fill-aisles"><span className="field-label">Walking aisles</span><Segmented label="Walking aisles" value={aisles} onChange={setAisles} options={[[0, 'None'], [1, 'Center'], [2, 'Two']]} /></div>}
+        {chair && <div className="field fill-aisles"><span className="field-label">Walking aisles</span><Segmented label="Walking aisles" value={aisles} onChange={setAisles} options={[[0, 'None'], [1, '1'], [2, '2'], [3, '3']]} /></div>}
         {chair && <div className="fill-step"><Stepper label="Row space (ft)" value={rowGap} min={0} max={20} step={0.5} onChange={setRowGap} /></div>}
         {!chair && !table && <div className="fill-step"><Stepper label="Space (ft)" value={gap} min={0} max={30} step={0.5} onChange={setGap} /></div>}
         {(def.shape !== 'circle' || !!def.parts?.length) && (
@@ -96,7 +96,7 @@ export function FillPanel({ store, engine, startWith, onPlaced }: { store: Edito
       </div>
       <div className="fill-foot">
         <p aria-live="polite">
-          {result.tooMany ? <><b>That's {result.tooMany}</b><small>Make the box smaller. {MAX_FILL} at a time is the most.</small></>
+          {result.tooMany ? <><b>That's {result.tooMany}</b><small>Make the box smaller. {MAX_AT_ONCE} at a time is the most.</small></>
             : !n ? <><b>Nothing fits here</b><small>{result.skipped ? 'Something is in the way.' : 'Drag a corner to make the box bigger.'}</small></>
             : <><b>{store.fillText}</b><small>{result.skipped ? `${many(result.skipped, 'spot')} left out, something is in the way` : 'Drag a corner to resize'}</small></>}
         </p>

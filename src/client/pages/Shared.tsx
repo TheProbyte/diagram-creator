@@ -11,7 +11,7 @@ import { relTime } from '../ui/dates';
 import { useTheme } from '../theme';
 import { CanvasEngine } from '../editor/engine';
 import { FONT } from '../editor/render';
-import { formatDate, formatTime, loadImage, renderSheet, resourceSummary } from '../editor/sheet';
+import { eventWhen, formatTime, loadImage, renderSheet, resourceSummary, setupWhen, sheetFileName } from '../editor/sheet';
 import { EditorStore } from '../editor/store';
 import { LoginPage } from './Login';
 
@@ -124,13 +124,14 @@ function Details({ d, where }: { d: SharedDiagram; where: string }) {
   const sum = useMemo(() => { const s = makeStore(d); return resourceSummary(s.items, s.lookup); }, [d]);
   const e = d.event;
   const facts = ([
-    ['Event', e.eventName], ['Ministry', e.ministry], ['Room', where], ['Date', e.eventDate && formatDate(e.eventDate)],
-    ['Starts', e.startTime && formatTime(e.startTime)], ['Set up by', e.setupBy && formatTime(e.setupBy)],
+    ['Ministry', e.ministry], ['Room', where], ['When', eventWhen(e)],
+    ['Starts', e.startTime && formatTime(e.startTime)], ['Set up by', e.setupBy && setupWhen(e)],
   ] as [string, string][]).filter(([, v]) => v);
   return <>
     <dl>{facts.map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}</dl>
-    <h3>Furniture{sum.seats > 0 && <span> · {sum.seats} seats</span>}</h3>
-    {sum.lines.length ? <ul>{sum.lines.map((l) => <li key={l}>{l}</li>)}</ul> : <p className="muted">No furniture</p>}
+    <h3>Furniture{sum.seats > 0 && <span> · {sum.seats} seat{sum.seats === 1 ? '' : 's'}</span>}</h3>
+    {sum.lines.length ? <ul>{sum.lines.map((l) => <li key={l}>{l}</li>)}</ul> : <p className="muted">{sum.notes.length ? 'No extra furniture' : 'No furniture'}</p>}
+    {sum.notes.filter((n) => /always/.test(n)).map((n) => <p key={n} className="muted small">{n}</p>)}
     {e.notes.trim() && <><h3>Notes</h3><p className="shared-notes">{e.notes.trim()}</p></>}
   </>;
 }
@@ -138,12 +139,12 @@ function Details({ d, where }: { d: SharedDiagram; where: string }) {
 function downloadSheet(d: SharedDiagram, image: HTMLImageElement | null) {
   try {
     const s = makeStore(d);
-    const canvas = renderSheet({ items: s.items, lookup: s.lookup, ppf: s.ppf, map: s.map, image, locationId: d.room.locationId, event: d.event, diagramName: d.name });
+    const canvas = renderSheet({ items: s.items, lookup: s.lookup, ppf: s.ppf, map: s.map, image, locationId: d.room.locationId, event: s.event, diagramName: d.name });
     canvas.toBlob((b) => {
       if (!b) { toast("Couldn't create the picture. Please try again.", 'error'); return; }
       const a = document.createElement('a');
       a.href = URL.createObjectURL(b);
-      a.download = `${(d.event.eventName || d.name).replace(/[^\w\- ]+/g, '').trim() || 'setup'}${d.event.eventDate ? ' ' + d.event.eventDate : ''}.png`;
+      a.download = sheetFileName(s.event, d.name);
       document.body.appendChild(a);
       a.click();
       a.remove();

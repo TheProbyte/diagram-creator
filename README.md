@@ -83,6 +83,10 @@ to see everyone who has signed in and turn manager access on or off. Nobody can
 turn off their own access, so there is always at least one manager. Emails listed
 in `MANAGER_EMAILS` (comma-separated) are always managers.
 
+The trash can next to a person deletes their account with its diagrams and reports,
+for good (`DELETE /api/people/:id`, managers only, never yourself or a manager set in
+the site settings). With the right email they can simply sign in again.
+
 ### Reports
 
 The **Report** button (every page) sends a bug, an idea or a wrong measurement.
@@ -97,6 +101,13 @@ The owner chooses whether people may also make their own copy; a copy belongs to
 whoever made it (they sign in for that) and never changes the original. **Stop
 sharing** kills the link; so does deleting the diagram. Manager-only map areas and
 email addresses are never sent to someone looking at a link.
+
+### Event name, weekly events, setup day
+
+A diagram has one name: its event name (`diagrams.name`, copied to `event.eventName`).
+Until someone names it, it is "<Room> setup". An event is on a date or every week
+(`weekday`, 0 = Sunday), and can be set up some days before (`setupDaysBefore`).
+**Make a copy** opens the copy straight away and leaves the original as it was.
 
 ### Ready-made setups
 
@@ -123,6 +134,22 @@ setups from the three dots on their card.
   color, quantity, etc. for that room only. **Add New Resource** creates one;
   select several pieces → **Save as room resource** makes a prebuilt
   arrangement (like a table with chairs) that counts each piece against inventory.
+
+## Furniture that is always there
+
+`src/shared/builtins.ts` lists it: two kids tables in every G and E classroom, and the
+two South Lobby tables in Student Ministries. They are added to every diagram of the
+room, old ones too, and can't be deleted or copied. Kids tables can be moved and turned
+but stay on the floor (the inner walls are measured in `FLOORS`, in map pixels); the
+lobby tables don't move, and things may stand on them. Their chairs are a switch,
+on the table or in the side panel. If a room's map is redrawn, check its numbers there.
+
+## Rows, arrows
+
+**Rows** (W) places up to 1,200 pieces at once (`MAX_AT_ONCE` in `editor/store.ts`) with
+0 to 5 walking aisles; from two aisles on, the outer sections can be angled and the
+middle ones face the stage. An arrow is a line shape with points (`tipStart`, `tipEnd`)
+and an optional bend (`bendX`, `bendY`: where its middle is pulled to).
 
 ## Filling an area and walking space
 
@@ -169,6 +196,7 @@ Right-clicking shows a menu that fits what was clicked. Text boxes keep the brow
 | --- | --- |
 | V / H / M / W | Select, move the map, measure, make rows |
 | T / R / C / L | Add text, rectangle, circle, line |
+| E, Shift E | Add an arrow, a curved arrow |
 | Z, Shift Z, F (or Ctrl/⌘ 0) | Zoom in, zoom out, fit the room |
 | S / K / Q | Snapping on or off, lock, turn 90° |
 | / | Find furniture, or search on My Diagrams |

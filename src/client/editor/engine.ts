@@ -4,7 +4,8 @@
 // and redraw directly; React is only notified when an action is committed.
 import type { DiagramItem, RestrictedZone, ShapeItem, Tape, TextItem } from '../../shared/types';
 import { reducedMotion } from '../ui/motion';
-import { aabbOverlap, distToSegment, lineEndpoints, pointInPoly, polyAABB, rectPoly, rotatePt, unionAABB, type AABB, type Poly } from '../../shared/geometry';
+import { isBuiltIn } from '../../shared/builtins';
+import { aabbOverlap, distToLine, distToSegment, lineEndpoints, lineMiddle, pointInPoly, polyAABB, rectPoly, rotatePt, unionAABB, type AABB, type Poly } from '../../shared/geometry';
 import { drawItem, FONT } from './render';
 import { fmtFeet, snapMove, type Guide, type Measure, type SnapMemo } from './snapping';
 import { norm, uid, type EditorStore, type Frame } from './store';
@@ -20,6 +21,7 @@ type Handle =
   | { kind: 'rotate'; x: number; y: number }
   | { kind: 'resize'; dir: Dir; x: number; y: number }
   | { kind: 'lineEnd'; end: 0 | 1; x: number; y: number }
+  | { kind: 'lineBend'; x: number; y: number }
   | { kind: 'crop'; dir: Dir; x: number; y: number }
   | { kind: 'zone'; dir: Dir; zoneId: string; x: number; y: number };
 
@@ -32,6 +34,7 @@ type Interaction =
   | { kind: 'rotate'; pid: number; at: { x: number; y: number }; touch: boolean; snap?: boolean; snapUntil?: number; c: { x: number; y: number }; a0: number; orig: Map<string, DiagramItem>; frame: Frame; labelAt: { x: number; y: number } }
   | { kind: 'resize'; dir: Dir; item: DiagramItem; w0: number; h0: number; draftW0?: number; draftH0?: number }
   | { kind: 'lineEnd'; end: 0 | 1; item: ShapeItem }
+  | { kind: 'lineBend'; item: ShapeItem }
   | { kind: 'crop'; dir: Dir; crop0: { x: number; y: number; w: number; h: number } }
   | { kind: 'zoneMove'; zoneId: string; startW: { x: number; y: number }; zone0: RestrictedZone }
   | { kind: 'zoneResize'; zoneId: string; dir: Dir; zone0: RestrictedZone }
@@ -87,6 +90,8 @@ export class CanvasEngine {
   /** Phones: mention the two-finger snap the first few times. */
   private snapHint = false;
   private hoverId: string | null = null;
+  /** Text being typed right now: its box is on top, so it isn't drawn underneath too. */
+  editing: string | null = null;
   private pointers = new Map<number, { x: number; y: number; type: string }>();
   private pinch: { d: number; cx: number; cy: number; scale: number; ox: number; oy: number } | null = null;
   /** The measurement being dragged right now. Finished ones are in store.tapes. */
@@ -134,6 +139,8 @@ export class CanvasEngine {
     on(c, 'wheel', (e) => this.onWheel(e), { passive: false });
     on(c, 'contextmenu', (e) => this.onContextMenu(e));
     on(c, 'dblclick', (e) => this.onDblClick(e));
+    // without this a phone thinks a quick swipe is still rolling, and ignores the next tap on a button
+    on(c, 'touchmove', (e) => { if (e.cancelable) e.preventDefault(); }, { passive: false });
     on(window, 'keydown', (e) => this.onKey(e, true));
     on(window, 'keyup', (e) => this.onKey(e, false));
     on(window, 'blur', () => { this.spaceDown = false; this.ctrlDown = false; this.updateCursor(); });
@@ -326,8 +333,7 @@ export class CanvasEngine {
     for (let i = items.length - 1; i >= 0; i--) {
       const it = items[i];
       if (it.type === 'shape' && it.shape === 'line') {
-        const [a, b] = lineEndpoints(it);
-        if (distToSegment(w, a, b) <= Math.max(it.height / 2, 0) + tol * 2) return it.id;
+        if (distToLine(w, it) <= Math.max(it.height / 2, 0) + tol * 2 || ((it.tipStart || it.tipEnd) && this.polys(it).some((p) => pointInPoly(w, p)))) return it.id;
         continue;
       }
       const ps = this.polys(it);
@@ -485,6 +491,7 @@ export class CanvasEngine {
         this.it = { kind: 'lineEnd', end: h.end, item };
         return;
       }
+      if (h.kind === 'lineBend') { this.it = { kind: 'lineBend', item: s.selectedItems[0] as ShapeItem }; return; }
     }
 
     // Locked items act like part of the floor: a click selects them, a drag starts a selection box.
@@ -601,6 +608,7 @@ export class CanvasEngine {
       case 'rotate': this.doRotate(p, e.ctrlKey || e.metaKey || e.shiftKey); break;
       case 'resize': this.doResize(p, e); break;
       case 'lineEnd': this.doLineEnd(p, e); break;
+      case 'lineBend': this.doLineBend(p); break;
       case 'crop': this.doCrop(p, cur); break;
       case 'zoneMove': {
         const w = this.toWorld(p.x, p.y);
@@ -672,13 +680,14 @@ export class CanvasEngine {
       case 'move':
       case 'rotate':
       case 'resize':
-      case 'lineEnd': {
+      case 'lineEnd':
+      case 'lineBend': {
         if (s.transient) {
           const frame = s.frame;
           const t = s.transient;
           const copies = s.ghosts.map((g) => t.get(g.id) ?? g);
           s.commit([...s.items.map((i) => t.get(i.id) ?? i), ...copies]);
-          if (it.kind !== 'resize' && it.kind !== 'lineEnd' && frame) { s.frame = frame; s.emit(); }
+          if ((it.kind === 'move' || it.kind === 'rotate') && frame) { s.frame = frame; s.emit(); }
         }
         if (it.kind === 'resize' && s.resourceDraft) s.emit();
         if (it.kind === 'rotate' && this.rotLabel) this.rotLabel.t = performance.now();
@@ -761,6 +770,11 @@ export class CanvasEngine {
       this.measures = r.measures;
     } else it.memo = {};
     const t = new Map<string, DiagramItem>();
+    if (s.builtIns?.floor) {
+      const back = s.inside([...it.orig.values()].filter(isBuiltIn).map((o) => ({ ...o, x: o.x + dx, y: o.y + dy })));
+      if (back.dx || back.dy) { this.guides = []; this.measures = []; }
+      dx += back.dx; dy += back.dy;
+    }
     for (const [id, o] of it.orig) t.set(id, { ...o, x: o.x + dx, y: o.y + dy });
     s.transient = t;
     if (it.frame) s.frame = { ...it.frame, cx: it.frame.cx + dx, cy: it.frame.cy + dy };
@@ -1012,8 +1026,10 @@ export class CanvasEngine {
       const r = rotatePt(o.x - it.c.x, o.y - it.c.y, delta);
       t.set(id, { ...o, x: it.c.x + r.x, y: it.c.y + r.y, rotation: norm(o.rotation + delta) });
     }
+    const back = s.inside([...t.values()]);
+    if (back.dx || back.dy) for (const i of back.items) t.set(i.id, i);
     s.transient = t;
-    s.frame = { ...it.frame, angle: norm(it.frame.angle + delta) };
+    s.frame = { ...it.frame, cx: it.frame.cx + back.dx, cy: it.frame.cy + back.dy, angle: norm(it.frame.angle + delta) };
     const shown = Math.round(norm(base + delta)) % 360;
     this.rotLabel = { text: `${shown}°`, x: it.labelAt.x, y: it.labelAt.y, t: 0, hint: it.touch && !it.snap && this.snapHint };
     this.liveConflicts();
@@ -1071,7 +1087,21 @@ export class CanvasEngine {
     const a = it.end === 0 ? w : fixed, b = it.end === 0 ? fixed : w;
     const len = Math.max(2 / this.scale, Math.hypot(b.x - a.x, b.y - a.y));
     const rot = norm(Math.atan2(b.y - a.y, b.x - a.x) / DEG);
-    s.transient = new Map([[it.item.id, { ...it.item, x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, width: len, rotation: rot }]]);
+    const k = len / it.item.width; // a curve keeps its form
+    const bend = it.item.bendX != null ? { bendX: it.item.bendX * k, bendY: (it.item.bendY ?? 0) * k } : {};
+    s.transient = new Map([[it.item.id, { ...it.item, ...bend, x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, width: len, rotation: rot }]]);
+    s.frame = s.computeFrame();
+    this.schedule();
+  }
+
+  /** Pull the middle of a line to curve it. Near the straight line it snaps back to straight. */
+  private doLineBend(p: { x: number; y: number }) {
+    const { item } = this.it as Extract<Interaction, { kind: 'lineBend' }>;
+    const s = this.store, w = this.toWorld(p.x, p.y);
+    const at = rotatePt(w.x - item.x, w.y - item.y, -item.rotation);
+    const straight = Math.abs(at.y) * this.scale < 7;
+    const side = Math.abs(at.x) * this.scale < 7 ? 0 : Math.max(-item.width * 0.6, Math.min(item.width * 0.6, at.x));
+    s.transient = new Map([[item.id, { ...item, bendX: straight ? undefined : side, bendY: straight ? undefined : at.y }]]);
     s.frame = s.computeFrame();
     this.schedule();
   }
@@ -1246,7 +1276,7 @@ export class CanvasEngine {
     const mapEdit = s.mode === 'mapEdit';
     if (mapEdit) ctx.globalAlpha = 0.35;
     for (const it of items) {
-      if (!aabbOverlap(polyAABB(this.polys(it)), view)) continue; // offscreen culling
+      if (it.id === this.editing || !aabbOverlap(polyAABB(this.polys(it)), view)) continue; // offscreen culling
       const grow = (it as { grow?: number }).grow ?? 1;
       if (grow !== 1) {
         ctx.save();
@@ -1268,7 +1298,7 @@ export class CanvasEngine {
     // ---- screen-space overlay
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     this.handles = mapEdit ? [...this.pendingHandles] : [];
-    if (!mapEdit) this.drawSelection(ctx, items);
+    if (!mapEdit && !this.editing) this.drawSelection(ctx, items);
     this.drawGuides(ctx);
     const it = this.it;
     if (it.kind === 'marquee') {
@@ -1436,8 +1466,9 @@ export class CanvasEngine {
       if (item) this.outlineItem(ctx, item, 'rgba(47,124,246,0.55)', []);
     }
     if (!s.selection.length || !this.frameNow) return;
-    const live = items.filter((i) => s.selection.includes(i.id));
-    if (live.length > 1) for (const it of live) this.outlineItem(ctx, it, 'rgba(47,124,246,0.6)', []);
+    const sel = new Set(s.selection);
+    const live = items.filter((i) => sel.has(i.id));
+    if (live.length > 1 && live.length <= 400) for (const it of live) this.outlineItem(ctx, it, 'rgba(47,124,246,0.6)', []);
     const f = this.frameNow;
     const corners = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([x, y]) => {
       const o = rotatePt((x * f.w) / 2, (y * f.h) / 2, f.angle);
@@ -1482,12 +1513,20 @@ export class CanvasEngine {
         ctx.lineWidth = 2;
         ctx.beginPath(); ctx.arc(sp.x, sp.y, coarse ? 9 : 6, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
       });
+      const m = lineMiddle(single as ShapeItem), sp = this.toScreen(m.x, m.y);
+      if ((single as ShapeItem).width * this.scale > (coarse ? 90 : 60)) {
+        this.handles.push({ kind: 'lineBend', x: sp.x, y: sp.y });
+        ctx.fillStyle = blue;
+        ctx.strokeStyle = '#fff';
+        ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.arc(sp.x, sp.y, coarse ? 9 : 6, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      }
     }
-    // rotation handle: small circle below the selection, no connecting line
-    if (s.mode !== 'mapEdit') {
+    // rotation handle: small circle below the selection, no connecting line. A line is turned by its ends.
+    if (s.mode !== 'mapEdit' && !isLine) {
       const gap = 22 + (coarse ? 8 : 0);
       const halfScreenH = (f.h * this.scale) / 2;
-      const o = rotatePt(0, (halfScreenH + gap) / this.scale, isLine ? 0 : f.angle);
+      const o = rotatePt(0, (halfScreenH + gap) / this.scale, f.angle);
       const sp = this.toScreen(f.cx + o.x, f.cy + o.y);
       const r = coarse ? 16 : 13;
       this.handles.push({ kind: 'rotate', x: sp.x, y: sp.y });

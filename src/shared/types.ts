@@ -65,6 +65,8 @@ export interface ResourceDef {
   /** When set, this resource is a predefined arrangement of other resources. */
   parts?: CompositePart[];
   sort: number;
+  /** Part of the building: never counted as furniture to bring or as extra seats. */
+  stays?: boolean;
 }
 
 export interface Rect {
@@ -109,10 +111,14 @@ export interface RoomData {
 export interface EventInfo {
   eventName: string;
   ministry: string;
-  eventDate: string; // YYYY-MM-DD
+  eventDate: string; // YYYY-MM-DD. Empty for a weekly event
+  /** Happens every week on this day (0 = Sunday). */
+  weekday?: number | null;
   startTime: string; // HH:MM (24h)
   setupBy: string; // HH:MM
   setupByManual: boolean;
+  /** Set up this many days before the event. 0 or missing = the same day. */
+  setupDaysBefore?: number;
   notes: string;
 }
 
@@ -129,6 +135,8 @@ interface BaseItem {
 export interface ResourceItem extends BaseItem {
   type: 'resource';
   resourceId: string;
+  /** Always in this room (see builtins.ts): which one it is. */
+  builtIn?: string;
 }
 
 export interface TextItem extends BaseItem {
@@ -151,6 +159,13 @@ export interface ShapeItem extends BaseItem {
   fill: string;
   opacity: number;
   cornerRadius: number; // map px
+  // lines only
+  /** Arrow points at the start and end. */
+  tipStart?: boolean;
+  tipEnd?: boolean;
+  /** A curved line passes through this point: map px from its center, before it is turned. */
+  bendX?: number;
+  bendY?: number;
 }
 
 export type DiagramItem = ResourceItem | TextItem | ShapeItem;
@@ -174,6 +189,8 @@ export interface DiagramSummary {
   name: string;
   locationId: string;
   eventDate: string | null;
+  /** Weekly event: which day (0 = Sunday). */
+  weekday: number | null;
   createdAt: number;
   updatedAt: number;
   version: number;

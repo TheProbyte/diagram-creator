@@ -38,6 +38,10 @@ export class EditorController {
     this.store.addShape(shape);
     this.hooks.added({ rect: 'Rectangle', ellipse: 'Circle', triangle: 'Triangle', line: 'Line' }[shape]);
   }
+  addArrow(kind: 'arrow' | 'curved' | 'both') {
+    this.store.addShape('line', undefined, kind);
+    this.hooks.added('Arrow');
+  }
   makeRows(resourceId?: string) { this.hooks.makeRows(resourceId); }
   fillArea(resourceId?: string) { this.hooks.fillArea(resourceId); }
 

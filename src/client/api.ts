@@ -39,6 +39,8 @@ export const api = {
   people: () => call<{ people: Person[] }>('GET', '/api/people'),
   setManager: (id: string, manager: boolean) => call('PUT', `/api/people/${id}/role`, { manager }),
 
+  deletePerson: (id: string) => call('DELETE', `/api/people/${id}`),
+
   sendReport: (r: { kind: ReportKind; locationId: string | null; message: string }) => call('POST', '/api/reports', r),
   reports: () => call<{ reports: Report[] }>('GET', '/api/reports'),
   openReports: () => call<{ open: number }>('GET', '/api/reports/open'),

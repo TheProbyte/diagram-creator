@@ -2,14 +2,18 @@
 // The front (stage) is up. Side sections can be turned to face it.
 import { rectPoly, rotatePt } from './geometry';
 
-export type Aisles = 0 | 1 | 2;
+/** 1 = one down the center. 2 or more = a side section on each end, and one straight section fewer than there are aisles in between. */
+export type Aisles = 0 | 1 | 2 | 3 | 4 | 5;
+/** Pieces per row in the left section, in all the middle sections together, and in the right section. */
 export interface RowSplit { left: number; middle: number; right: number }
 
 export interface RowOptions {
   rows: number;
   /** Rows in the side sections, when that differs from the middle. All sections start level at the front. */
   sideRows?: number;
-  split: RowSplit; // pieces per row in each section; aisles go between the non-empty ones
+  split: RowSplit; // aisles go between the non-empty sections
+  /** How many sections the middle is divided into, with an aisle between each. */
+  middles?: number;
   /** Pieces left out at the back, for totals that don't divide evenly. */
   short?: number;
   aisleWidth: number;
@@ -33,11 +37,20 @@ export interface RowLayout {
 /** Split a row evenly around its aisles, the same on both sides when it can be. */
 export function splitRow(perRow: number, aisles: Aisles): RowSplit {
   if (aisles === 1 && perRow > 1) return { left: Math.ceil(perRow / 2), middle: 0, right: Math.floor(perRow / 2) };
-  if (aisles === 2 && perRow > 2) {
-    const side = Math.round(perRow / 3);
-    return { left: side, middle: perRow - side * 2, right: side };
+  if (aisles >= 2 && perRow > aisles) {
+    const side = Math.max(1, Math.round(perRow / (aisles + 1)));
+    const wide = Math.min(side, Math.floor((perRow - aisles + 1) / 2));
+    return { left: wide, middle: perRow - wide * 2, right: wide };
   }
   return { left: 0, middle: perRow, right: 0 };
+}
+
+export const middlesFor = (aisles: Aisles) => Math.max(1, aisles - 1);
+/** Divide the middle as evenly as possible; the outer sections get any extra. */
+function middleSizes(total: number, sections: number): number[] {
+  const n = Math.max(1, Math.min(sections, total || 1)), out = Array<number>(n).fill(Math.floor(total / n));
+  for (let i = 0, extra = total % n; extra > 0; i++, extra--) out[i % 2 ? n - 1 - (i >> 1) : i >> 1]++;
+  return out;
 }
 
 export const rowSize = (s: RowSplit) => s.left + s.middle + s.right;
@@ -55,11 +68,18 @@ export function rowLayout(o: RowOptions): RowLayout {
   const half = Math.floor((left + middle + right) / 2);
   const key = (r: number, seat: number) => `${r}:${seat - half}`;
 
+  const xs: number[] = [];
+  let at = 0;
+  middleSizes(middle, o.middles ?? 1).forEach((n, s) => {
+    if (s) at += o.aisleWidth - o.gapX;
+    for (let i = 0; i < n; i++, at += pitchX) xs.push(at + o.itemW / 2);
+  });
+  const midW = at - o.gapX;
   for (let r = 0; r < o.rows; r++) for (let i = 0; i < middle; i++) {
-    const x = (i - (middle - 1) / 2) * pitchX;
+    const x = xs[i] - midW / 2;
     out.push({ x, y: r * pitchY, rotation: 0, key: key(r, left + i), fromBack: o.rows - 1 - r, fromCenter: Math.abs(x) });
   }
-  const edge = middle ? (middle * o.itemW + (middle - 1) * o.gapX) / 2 + o.aisleWidth : o.aisleWidth / 2;
+  const edge = middle ? midW / 2 + o.aisleWidth : o.aisleWidth / 2;
 
   const side = (count: number, dir: -1 | 1) => {
     if (!count) return;

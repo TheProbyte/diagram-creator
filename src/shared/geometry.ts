@@ -2,7 +2,7 @@
 // and inventory counting. Positions are map pixels; resource sizes are feet
 // and are converted with the room's pxPerFoot (`ppf`).
 
-import type { DiagramItem, ResourceDef, RestrictedZone } from './types';
+import type { DiagramItem, ResourceDef, RestrictedZone, ShapeItem } from './types';
 
 export interface Pt { x: number; y: number }
 export type Poly = Pt[];
@@ -180,7 +180,11 @@ export function itemLocalSize(item: DiagramItem, lookup: ResourceLookup, measure
     return { w: def.width * ppf, h: def.height * ppf };
   }
   if (item.type === 'text') return measure(item);
-  return { w: item.width, h: item.shape === 'line' ? Math.max(item.height, 0.01) : item.height };
+  if (item.shape === 'line') {
+    const b = polyAABB(plainLine(item) ? [rectPoly(0, 0, item.width, Math.max(item.height, 0.01), 0)] : linePolys({ ...item, x: 0, y: 0, rotation: 0 }));
+    return { w: Math.max(-b.minX, b.maxX) * 2, h: Math.max(-b.minY, b.maxY) * 2 };
+  }
+  return { w: item.width, h: item.height };
 }
 
 /** Polygons that describe what the item visually covers. */
@@ -193,13 +197,69 @@ export function itemPolys(item: DiagramItem, lookup: ResourceLookup, measure: Te
     const s = measure(item);
     return [rectPoly(item.x, item.y, s.w, s.h, item.rotation)];
   }
-  if (item.shape === 'line') return [rectPoly(item.x, item.y, item.width, Math.max(item.height, 0.01), item.rotation)];
+  if (item.shape === 'line') return plainLine(item) ? [rectPoly(item.x, item.y, item.width, Math.max(item.height, 0.01), item.rotation)] : linePolys(item);
   return [shapePoly(item.shape, item.x, item.y, item.width, item.height, item.rotation)];
 }
 
 export function lineEndpoints(item: { x: number; y: number; width: number; rotation: number }): [Pt, Pt] {
   const d = rotatePt(item.width / 2, 0, item.rotation);
   return [{ x: item.x - d.x, y: item.y - d.y }, { x: item.x + d.x, y: item.y + d.y }];
+}
+
+const plainLine = (i: ShapeItem) => !i.bendX && !i.bendY && !i.tipStart && !i.tipEnd;
+
+export interface LineDrawing { path: Pt[]; tips: [Pt, Pt, Pt][] }
+/** The points a line or arrow is drawn through, and its arrow points. Relative to its center, before it is turned. */
+export function lineDrawing(i: ShapeItem): LineDrawing {
+  const half = i.width / 2, bx = i.bendX ?? 0, by = i.bendY ?? 0, n = bx || by ? 28 : 1;
+  let path: Pt[] = [];
+  for (let k = 0; k <= n; k++) {
+    const t = k / n, u = 1 - t; // a curve from end to end, pulled by 2 × the bend so it passes through it
+    path.push({ x: -half * u * u + 4 * u * t * bx + half * t * t, y: 4 * u * t * by });
+  }
+  let total = 0;
+  for (let k = 1; k <= n; k++) total += Math.hypot(path[k].x - path[k - 1].x, path[k].y - path[k - 1].y);
+  const both = i.tipStart && i.tipEnd;
+  const len = Math.min(i.height * 3.6, total * (both ? 0.42 : 0.7)), wide = Math.min(i.height * 1.9, len * 0.62);
+  const tips: LineDrawing['tips'] = [];
+  const tip = () => { // on the last point of the path; the line itself stops inside it
+    const end = path[path.length - 1];
+    let left = len * 0.85;
+    while (path.length > 1) {
+      const a = path[path.length - 2], b = path[path.length - 1], d = Math.hypot(b.x - a.x, b.y - a.y);
+      if (d > left) { path[path.length - 1] = { x: b.x + ((a.x - b.x) * left) / d, y: b.y + ((a.y - b.y) * left) / d }; break; }
+      left -= d;
+      path.pop();
+    }
+    const neck = path[path.length - 1], d = Math.hypot(end.x - neck.x, end.y - neck.y) || 1, ux = (end.x - neck.x) / d, uy = (end.y - neck.y) / d;
+    const back = { x: end.x - ux * len, y: end.y - uy * len };
+    tips.push([end, { x: back.x - uy * wide, y: back.y + ux * wide }, { x: back.x + uy * wide, y: back.y - ux * wide }]);
+  };
+  if (i.tipEnd) tip();
+  if (i.tipStart) { path.reverse(); tip(); path = path.reverse(); }
+  return { path, tips };
+}
+
+const place = (i: ShapeItem, p: Pt): Pt => { const r = rotatePt(p.x, p.y, i.rotation); return { x: i.x + r.x, y: i.y + r.y }; };
+/** Where a line can be grabbed to bend it, on the map. */
+export const lineMiddle = (i: ShapeItem): Pt => place(i, { x: i.bendX ?? 0, y: i.bendY ?? 0 });
+
+function linePolys(i: ShapeItem): Poly[] {
+  const { path, tips } = lineDrawing(i), h = Math.max(i.height, 0.01);
+  const out: Poly[] = tips.map((t) => t.map((p) => place(i, p)));
+  for (let k = 1; k < path.length; k++) {
+    const a = place(i, path[k - 1]), b = place(i, path[k]);
+    out.push(rectPoly((a.x + b.x) / 2, (a.y + b.y) / 2, Math.hypot(b.x - a.x, b.y - a.y), h, (Math.atan2(b.y - a.y, b.x - a.x) * 180) / Math.PI));
+  }
+  return out;
+}
+
+/** How far a point is from the middle of a line, following its curve. */
+export function distToLine(p: Pt, i: ShapeItem): number {
+  const { path } = lineDrawing({ ...i, tipStart: false, tipEnd: false });
+  let d = Infinity;
+  for (let k = 1; k < path.length; k++) d = Math.min(d, distToSegment(p, place(i, path[k - 1]), place(i, path[k])));
+  return d;
 }
 
 // ---------------------------------------------------------------------------
@@ -215,7 +275,7 @@ export function countUsage(items: DiagramItem[], lookup: ResourceLookup): Map<st
   return used;
 }
 
-export const isChair = (r: ResourceDef) => !r.parts?.length && /chair|stool/i.test(r.name);
+export const isChair = (r: ResourceDef) => !r.parts?.length && !r.stays && /chair|stool/i.test(r.name);
 
 /** Every chair on the diagram, of any kind, including the ones in ready-made sets. */
 export function countSeats(items: DiagramItem[], lookup: ResourceLookup): number {
@@ -270,19 +330,21 @@ export interface CollisionInput {
 /** Returns the ids of items that overlap other furniture or sit in a restricted area. */
 export function findConflicts({ items, lookup, ppf, zones, bounds }: CollisionInput): Set<string> {
   const bad = new Set<string>();
-  type Entry = { id: string; groupKey: string; pieces: Piece[]; box: AABB };
+  type Entry = { id: string; pieces: Piece[]; box: AABB; holds: boolean };
   const entries: Entry[] = [];
   for (const it of items) {
     if (it.type !== 'resource') continue;
     const pieces = itemPieces(it, lookup, ppf);
     if (!pieces.length) continue;
-    entries.push({ id: it.id, groupKey: it.id, pieces, box: polyAABB(pieces.map((p) => p.poly)) });
+    // things may stand on top of a table that is bolted down, even when their ends stick out
+    entries.push({ id: it.id, pieces, box: polyAABB(pieces.map((p) => p.poly)), holds: it.type === 'resource' && !!it.builtIn && !!it.locked });
   }
 
   // Uniform grid spatial index keeps this fast with hundreds of chairs.
   const CELL = 6 * ppf; // ~6 ft cells
   const grid = new Map<string, number[]>();
   entries.forEach((e, i) => {
+    if (!e.pieces.some((p) => p.resource.affectedByBoundaries)) return; // never in the way, like a thousand chairs
     for (let gx = Math.floor(e.box.minX / CELL); gx <= Math.floor(e.box.maxX / CELL); gx++)
       for (let gy = Math.floor(e.box.minY / CELL); gy <= Math.floor(e.box.maxY / CELL); gy++) {
         const k = gx + ',' + gy;
@@ -304,6 +366,8 @@ export function findConflicts({ items, lookup, ppf, zones, bounds }: CollisionIn
         if (!pa.resource.affectedByBoundaries) continue;
         for (const pb of B.pieces) {
           if (!pb.resource.affectedByBoundaries) continue;
+          if (A.holds && pointInPoly(pb, pa.poly)) continue;
+          if (B.holds && pointInPoly(pa, pb.poly)) continue;
           if (polysOverlap(pa.poly, pb.poly)) { hit = true; break; }
         }
         if (hit) break;

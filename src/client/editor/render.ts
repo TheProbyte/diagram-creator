@@ -1,7 +1,7 @@
 // One drawing routine shared by the editor canvas, PNG export, thumbnails and
 // sidebar previews — so what you see is exactly what gets exported.
 import type { DiagramItem, ResourceDef, ShapeItem, TextItem } from '../../shared/types';
-import { lineEndpoints, type ResourceLookup } from '../../shared/geometry';
+import { lineDrawing, lineEndpoints, type ResourceLookup } from '../../shared/geometry';
 
 export const FONT = "'Inter Variable', Inter, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif";
 const DEG = Math.PI / 180;
@@ -129,7 +129,7 @@ function drawSimpleResource(ctx: CanvasRenderingContext2D, def: ResourceDef, ppf
     ctx.lineWidth = 2 / opts.scale;
     ctx.stroke();
   }
-  if (!def.showName || opts.noNames) return;
+  if (!def.showName || opts.noNames || def.id.endsWith(':south-lobby-table')) return; // the map already says South Lobby there
   const color = isDark(def.color) ? '#ffffff' : '#1d1d1b';
   const tri = def.shape === 'triangle', half = def.shape === 'half';
   // keep names readable: never upside down
@@ -219,16 +219,46 @@ export function drawText(ctx: CanvasRenderingContext2D, t: TextItem) {
   ctx.globalAlpha = 1;
 }
 
+function tipPath(ctx: CanvasRenderingContext2D, t: { x: number; y: number }[]) {
+  ctx.beginPath();
+  t.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)));
+  ctx.closePath();
+  ctx.fill();
+}
+
+/** Line, then points, with the overlap cut out of the line first. */
+function drawSolid(ctx: CanvasRenderingContext2D, s: ShapeItem, path: { x: number; y: number }[], tips: { x: number; y: number }[][]) {
+  ctx.save();
+  // everything except the points: a huge box with the triangles left out
+  const far = (s.width + Math.abs(s.bendX ?? 0) + Math.abs(s.bendY ?? 0) + s.height * 10) * 2;
+  const clip = new Path2D();
+  clip.rect(-far, -far, far * 2, far * 2);
+  for (const t of tips) { t.forEach((p, i) => (i ? clip.lineTo(p.x, p.y) : clip.moveTo(p.x, p.y))); clip.closePath(); }
+  ctx.clip(clip, 'evenodd');
+  ctx.beginPath();
+  path.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)));
+  ctx.stroke();
+  ctx.restore();
+  for (const t of tips) tipPath(ctx, t);
+}
+
 export function drawShape(ctx: CanvasRenderingContext2D, s: ShapeItem) {
   ctx.globalAlpha = s.opacity;
   if (s.shape === 'line') {
-    ctx.strokeStyle = s.fill;
+    const { path, tips } = lineDrawing(s);
+    ctx.strokeStyle = ctx.fillStyle = s.fill;
     ctx.lineWidth = Math.max(0.5, s.height);
-    ctx.lineCap = 'round';
+    ctx.lineCap = tips.length ? 'butt' : 'round';
+    ctx.lineJoin = 'round';
     ctx.beginPath();
-    ctx.moveTo(-s.width / 2, 0);
-    ctx.lineTo(s.width / 2, 0);
-    ctx.stroke();
+    path.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)));
+    if (s.opacity < 1 && tips.length) {
+      // see-through: the points and the line must not show through each other
+      drawSolid(ctx, s, path, tips);
+    } else {
+      ctx.stroke();
+      for (const t of tips) tipPath(ctx, t);
+    }
   } else {
     ctx.fillStyle = s.fill;
     shapePath(ctx, s.shape, s.width, s.height, s.cornerRadius);

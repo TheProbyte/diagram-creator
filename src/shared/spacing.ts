@@ -1,5 +1,6 @@
 // Walking space between tables: how much there should be, and where there isn't enough.
 import { aabbOverlap, distToSegment, itemPieces, pointInPoly, polyAABB, polysOverlap, type AABB, type Poly, type Pt, type ResourceLookup } from './geometry';
+import { isFixed } from './builtins';
 import type { DiagramItem, ResourceDef } from './types';
 
 /** Tables go at least a full arm span apart: 5 ft 7 in. */
@@ -52,9 +53,9 @@ export function closest(a: Poly, b: Poly): { a: Pt; b: Pt; d: number } {
 
 const grown = (b: AABB, by: number): AABB => ({ minX: b.minX - by, minY: b.minY - by, maxX: b.maxX + by, maxY: b.maxY + by });
 
-export interface TablePiece { poly: Poly; box: AABB }
+export interface TablePiece { poly: Poly; box: AABB; /** bolted down */ fixed: boolean }
 export function tablePieces(items: DiagramItem[], lookup: ResourceLookup, ppf: number): TablePiece[] {
-  return items.flatMap((i) => itemPieces(i, lookup, ppf)).filter((p) => isTable(p.resource)).map((p) => ({ poly: p.poly, box: polyAABB([p.poly]) }));
+  return items.flatMap((i) => itemPieces(i, lookup, ppf).filter((p) => isTable(p.resource)).map((p) => ({ poly: p.poly, box: polyAABB([p.poly]), fixed: isFixed(i) })));
 }
 
 /** Is there a table within `space` feet of this one? */
@@ -73,7 +74,7 @@ export function tightSpots(items: DiagramItem[], lookup: ResourceLookup, ppf: nu
   for (let i = 0; i < tables.length; i++) {
     const reach = grown(tables[i].box, space * ppf);
     for (let j = i + 1; j < tables.length; j++) {
-      if (!aabbOverlap(reach, tables[j].box)) continue;
+      if (!aabbOverlap(reach, tables[j].box) || (tables[i].fixed && tables[j].fixed)) continue;
       const line = closest(tables[i].poly, tables[j].poly);
       if (line.d < JOINED * ppf || polysOverlap(tables[i].poly, tables[j].poly)) lead[group(i)] = group(j);
       else if (line.d < (space - 0.05) * ppf) near.push({ i, j, line });

@@ -1,6 +1,8 @@
 // Editor state. Plain TypeScript (no framework) so the canvas can read and
 // update it during drags without re-rendering React. React panels subscribe
 // to `rev`, which only changes on committed edits — never per mouse move.
+import { builtInDef, builtInsFor, chairsPerTable, hasChairs, isBuiltIn, isFixed, pushInside, tableId, takesChairs, withBuiltIns, withChairs, type BuiltIns } from '../../shared/builtins';
+import { blankName, isBlankName } from '../../shared/locations';
 import { emptyEvent } from '../../shared/types';
 import type { DiagramDoc, DiagramItem, EventInfo, MapConfig, ResourceDef, RoomData, ShapeItem, Tape, TextItem } from '../../shared/types';
 import {
@@ -28,7 +30,9 @@ export interface MapDraft {
   measuring: null | { a?: { x: number; y: number }; b?: { x: number; y: number } };
 }
 
-export const MAX_FILL = 600;
+/** The most pieces that can be added in one go, with Rows or Fill area. */
+export const MAX_AT_ONCE = 1200;
+export const NEW_TEXT = 'Double-click to edit';
 export const uid = () => (crypto.randomUUID ? crypto.randomUUID() : Math.random().toString(36).slice(2) + Date.now().toString(36));
 
 export class EditorStore {
@@ -41,6 +45,8 @@ export class EditorStore {
   snapshots: Record<string, ResourceDef>;
   version: number;
   room: RoomData;
+  /** Furniture that is always in this room, if it has any. */
+  builtIns: BuiltIns | null;
 
   // ---- editor state
   selection: string[] = [];
@@ -91,7 +97,8 @@ export class EditorStore {
   constructor(init: { id: string; name: string; event: EventInfo; doc: DiagramDoc; version: number; room: RoomData }) {
     this.diagramId = init.id;
     this.name = init.name;
-    this.event = { ...emptyEvent(), ...init.event };
+    // one name: what the event is called is what the diagram is called
+    this.event = { ...emptyEvent(), ...init.event, eventName: isBlankName(init.name, init.room.locationId) ? '' : init.name };
     this.version = init.version;
     this.room = init.room;
     this.snapshots = init.doc.resourceSnapshots ?? {};
@@ -103,13 +110,14 @@ export class EditorStore {
       const k = init.room.map.imgW / mapW;
       items = items.map((it) => {
         const s = { ...it, x: it.x * k, y: it.y * k };
-        if (s.type === 'shape') return { ...s, width: s.width * k, height: s.height * k, cornerRadius: s.cornerRadius * k };
+        if (s.type === 'shape') return { ...s, width: s.width * k, height: s.height * k, cornerRadius: s.cornerRadius * k, ...(s.bendX != null ? { bendX: s.bendX * k, bendY: (s.bendY ?? 0) * k } : {}) };
         if (s.type === 'text') return { ...s, fontSize: s.fontSize * k };
         return s;
       });
       tapes = tapes.map((t) => ({ ...t, a: { x: t.a.x * k, y: t.a.y * k }, b: { x: t.b.x * k, y: t.b.y * k } }));
     }
-    this.items = items;
+    this.builtIns = builtInsFor(init.room.locationId, init.room.map);
+    this.items = this.builtIns ? this.onFloor(withBuiltIns(items, this.builtIns, init.room.map.pxPerFoot)) : items;
     this.tapes = tapes;
     this.recomputeConflicts();
   }
@@ -127,7 +135,7 @@ export class EditorStore {
 
   lookup: ResourceLookup = (id) => {
     if (this.resourceDraft && this.resourceDraft.id === id) return this.resourceDraft;
-    return this.resourceById.get(id) ?? this.snapshots[id];
+    return this.resourceById.get(id) ?? (id.endsWith('+chairs') ? builtInDef(id, this.lookup) : this.snapshots[id] ?? builtInDef(id, this.lookup));
   };
   private _resById: Map<string, ResourceDef> | null = null;
   get resourceById() {
@@ -136,9 +144,16 @@ export class EditorStore {
   }
   setRoom(room: RoomData) {
     this.room = room;
+    this.builtIns = builtInsFor(room.locationId, room.map);
     this._resById = null;
     this.recomputeConflicts();
     this.emit();
+  }
+
+  /** What can be added: everything but the furniture that is already standing there. */
+  get furniture(): ResourceDef[] {
+    const hidden = this.builtIns?.hidden;
+    return hidden ? this.room.resources.filter((r) => !hidden.has(r.id)) : this.room.resources;
   }
 
   /** Items with live preview applied. */
@@ -166,6 +181,44 @@ export class EditorStore {
     this.conflicts = findConflicts({ items, lookup: this.lookup, ppf: this.ppf, zones: this.mapDraft?.zones ?? this.map.zones, bounds: this.map.imgW ? this.bounds : null });
   }
 
+  // ---------------------------------------------------------------- built-in furniture
+  /** Move these back together until the kids tables among them are off the walls. */
+  inside(items: DiagramItem[]): { items: DiagramItem[]; dx: number; dy: number } {
+    const floor = this.builtIns?.floor;
+    if (!floor) return { items, dx: 0, dy: 0 };
+    const { dx, dy } = pushInside(items, floor, (i) => this.polys(i));
+    return dx || dy ? { items: items.map((i) => ({ ...i, x: i.x + dx, y: i.y + dy })), dx, dy } : { items, dx: 0, dy: 0 };
+  }
+  /** Same, for a whole diagram: each table on its own. */
+  private onFloor(items: DiagramItem[]): DiagramItem[] {
+    return this.builtIns?.floor ? items.map((i) => (isBuiltIn(i) ? this.inside([i]).items[0] : i)) : items;
+  }
+
+  /** Selected tables whose chairs can be switched on or off. */
+  get chairTables(): DiagramItem[] { return this.selectedItems.filter(takesChairs); }
+  /** The tables that came with the room. */
+  get roomTables(): DiagramItem[] { return this.items.filter(isBuiltIn); }
+
+  setChairs(tables: DiagramItem[], on: boolean) {
+    const change = tables.filter((i) => takesChairs(i) && hasChairs(i) !== on);
+    if (!change.length) return;
+    if (on) {
+      const need = change.filter((i) => !isFixed(i)).flatMap((i) => (i.type === 'resource' ? Array<string>(chairsPerTable(i)).fill(`${i.resourceId.split(':')[0]}:kids-chair`) : []));
+      const msg = checkInventory(need, this.items, this.lookup);
+      if (msg) { this.onMessage(msg); return; }
+    }
+    const ids = new Set(change.map((i) => i.id));
+    this.commit(this.items.map((i) => (ids.has(i.id) && i.type === 'resource' ? withChairs(i, on) : i)));
+  }
+
+  private stays() { this.onMessage(this.builtIns?.floor ? 'These tables are always in this room. You can push them to the side.' : 'The South Lobby tables always stay there.'); }
+  /** The selection without the furniture that belongs to the room. Says so when nothing else is selected. */
+  private movableCopySource(items: DiagramItem[]): DiagramItem[] {
+    const out = items.filter((i) => !isBuiltIn(i));
+    if (items.length && !out.length) this.stays();
+    return out;
+  }
+
   // ---------------------------------------------------------------- history
   /** Commit a new item list as one undoable step. */
   commit(next: DiagramItem[], opts: { coalesce?: string; tapes?: Tape[] } = {}) {
@@ -179,7 +232,7 @@ export class EditorStore {
     this.future = [];
     if (next !== this.items && (this.tool === 'measure' || this.tool === 'fill')) this.tool = 'select'; // back to moving things
     if (this.tool !== 'fill') this.clearFill();
-    this.items = next;
+    this.items = this.onFloor(next);
     if (opts.tapes) this.tapes = opts.tapes;
     this.transient = null;
     this.ghosts = [];
@@ -226,13 +279,19 @@ export class EditorStore {
     this.onDirty();
   }
 
-  setName(name: string) { this.name = name; this.markDirty(); this.emit(); }
-  setEvent(e: EventInfo) { this.event = e; this.markDirty(); this.emit(); }
+  setName(eventName: string) { this.setEvent({ ...this.event, eventName }); }
+  setEvent(e: EventInfo) {
+    this.event = e;
+    this.name = e.eventName.trim() || blankName(this.room.locationId);
+    this.markDirty();
+    this.emit();
+  }
 
   // ---------------------------------------------------------------- selection
   /** Expand ids to include every member of their groups. */
   expandGroups(ids: string[]): string[] {
-    const groups = new Set(ids.map((id) => this.itemById(id)?.groupId).filter(Boolean) as string[]);
+    const want = new Set(ids);
+    const groups = new Set(this.items.filter((i) => i.groupId && want.has(i.id)).map((i) => i.groupId!));
     if (!groups.size) return ids;
     const out = new Set(ids);
     for (const it of this.items) if (it.groupId && groups.has(it.groupId)) out.add(it.id);
@@ -255,7 +314,8 @@ export class EditorStore {
   }
 
   computeFrame(): Frame | null {
-    const items = this.liveItems.filter((i) => this.selection.includes(i.id));
+    const sel = new Set(this.selection);
+    const items = this.liveItems.filter((i) => sel.has(i.id));
     if (!items.length) return null;
     if (items.length === 1) {
       const it = items[0];
@@ -285,6 +345,7 @@ export class EditorStore {
 
   toggleLock() {
     if (!this.selection.length) return;
+    if (this.selectedItems.some(isFixed)) { this.stays(); return; }
     const lock = !this.selectionLocked;
     const s = new Set(this.selection);
     this.commit(this.items.map((i) => (s.has(i.id) ? { ...i, locked: lock || undefined } : i)));
@@ -293,6 +354,7 @@ export class EditorStore {
   /** True (and tells the user why) when the selection can't be changed. */
   private blocked(): boolean {
     if (!this.selectionLocked) return false;
+    if (this.selectedItems.some(isFixed)) { this.stays(); return true; }
     this.onMessage(this.selection.length > 1 ? 'These items are locked. Unlock them first.' : 'This item is locked. Unlock it first.');
     return true;
   }
@@ -408,7 +470,7 @@ export class EditorStore {
     const spots = fillArea({ ...o, w: (b.maxX - b.minX) / ppf, h: (b.maxY - b.minY) / ppf, itemW: def.width, itemH: def.height, gapX: o.gap.x, gapY: o.gap.y });
     const cx = (b.minX + b.maxX) / 2, cy = (b.minY + b.maxY) / 2;
     const all: DiagramItem[] = spots.map((s) => ({ id: uid(), type: 'resource', resourceId, x: cx + s.x * ppf, y: cy + s.y * ppf, rotation: norm(s.rotation) }));
-    if (all.length > MAX_FILL) return { items: all, skipped: 0 };
+    if (all.length > MAX_AT_ONCE) return { items: all, skipped: 0 };
 
     // things in the way. A shape drawn around the whole box is a background, not an obstacle.
     const inWay = this.items.filter((i) => {
@@ -479,21 +541,22 @@ export class EditorStore {
     const c = at ?? this.viewCenter();
     const v = this.viewport;
     const fontSize = Math.max(this.ppf * 1.2, (v.maxX - v.minX) / 40);
-    const item: TextItem = { id: uid(), type: 'text', x: c.x, y: c.y, rotation: 0, text: 'Double-click to edit', fontSize, color: '#1f1f1f', background: '#ffffff', showBackground: true, opacity: 1 };
+    const item: TextItem = { id: uid(), type: 'text', x: c.x, y: c.y, rotation: 0, text: NEW_TEXT, fontSize, color: '#1f1f1f', background: '#ffffff', showBackground: true, opacity: 1 };
     this.commit([...this.items, item]);
     this.select([item.id]);
     return item.id;
   }
 
-  addShape(shape: ShapeItem['shape'], at?: { x: number; y: number }) {
+  addShape(shape: ShapeItem['shape'], at?: { x: number; y: number }, line: 'plain' | 'arrow' | 'curved' | 'both' = 'plain') {
     const c = at ?? this.viewCenter();
     const v = this.viewport;
     const size = Math.min(v.maxX - v.minX, v.maxY - v.minY) / 6;
     const item: ShapeItem = {
       id: uid(), type: 'shape', shape, x: c.x, y: c.y, rotation: 0,
       width: shape === 'line' ? size * 1.5 : shape === 'rect' ? size * 1.4 : size,
-      height: shape === 'line' ? Math.max(2, size / 30) : size,
-      fill: shape === 'line' ? '#1f1f1f' : '#f2c94c', opacity: shape === 'line' ? 1 : 0.6, cornerRadius: 0,
+      height: shape === 'line' ? Math.max(2, size / (line === 'plain' ? 30 : 20)) : size,
+      fill: line !== 'plain' ? '#d9363e' : shape === 'line' ? '#1f1f1f' : '#f2c94c', opacity: shape === 'line' ? 1 : 0.6, cornerRadius: 0,
+      ...(line !== 'plain' ? { tipEnd: true } : {}), ...(line === 'both' ? { tipStart: true } : {}), ...(line === 'curved' ? { bendX: 0, bendY: -size * 0.45 } : {}),
     };
     this.commit([...this.items, item]);
     this.select([item.id]);
@@ -530,8 +593,11 @@ export class EditorStore {
   deleteSelection() {
     if (!this.selection.length || this.blocked()) return;
     const s = new Set(this.selection);
+    const left = this.items.filter((i) => !s.has(i.id) || isBuiltIn(i));
+    if (this.selectedItems.some(isBuiltIn)) this.stays();
+    if (left.length === this.items.length) return;
     this.selection = [];
-    this.commit(this.items.filter((i) => !s.has(i.id)));
+    this.commit(left);
   }
 
   get canPaste() { return !!this.clipboard?.length; }
@@ -541,7 +607,9 @@ export class EditorStore {
 
   copy() {
     if (!this.selection.length) return false;
-    this.clipboard = this.selectedItems.map((i) => ({ ...i }));
+    const source = this.movableCopySource(this.selectedItems);
+    if (!source.length) return false;
+    this.clipboard = source.map((i) => ({ ...i }));
     this.pasteCount = 0;
     return true;
   }
@@ -561,7 +629,8 @@ export class EditorStore {
 
   /** Alt+drag: start dragging copies of the selection. Null if there aren't enough of something. */
   startCopyDrag(): DiagramItem[] | null {
-    const source = this.selectedItems;
+    const source = this.movableCopySource(this.selectedItems);
+    if (!source.length) return null;
     const msg = checkInventory(source.flatMap((i) => (i.type === 'resource' ? [i.resourceId] : [])), this.items, this.lookup);
     if (msg) { this.onMessage(msg); return null; }
     this.ghosts = this.cloneItems(source);
@@ -596,7 +665,7 @@ export class EditorStore {
 
   duplicate() {
     if (!this.selection.length) return;
-    this.paste(this.selectedItems, 'duplicate');
+    this.paste(this.movableCopySource(this.selectedItems), 'duplicate');
   }
 
   toggleGroup() {
@@ -655,6 +724,9 @@ export class EditorStore {
     if (!this.selection.length || this.selectionLocked) return;
     const s = new Set(this.selection);
     const f = this.frame;
+    const back = this.inside(this.selectedItems.map((i) => ({ ...i, x: i.x + dx, y: i.y + dy })));
+    dx += back.dx; dy += back.dy;
+    if (Math.abs(dx) < 1e-6 && Math.abs(dy) < 1e-6) return;
     this.commit(this.items.map((i) => (s.has(i.id) ? { ...i, x: i.x + dx, y: i.y + dy } : i)), { coalesce: 'nudge' });
     if (f) { this.frame = { ...f, cx: f.cx + dx, cy: f.cy + dy }; this.emit(); }
   }
@@ -665,12 +737,13 @@ export class EditorStore {
     if (!f || this.blocked()) return;
     const delta = deg - f.angle;
     const s = new Set(this.selection);
-    this.commit(this.items.map((i) => {
-      if (!s.has(i.id)) return i;
+    const { items, dx, dy } = this.inside(this.items.filter((i) => s.has(i.id)).map((i) => {
       const p = rotatePt(i.x - f.cx, i.y - f.cy, delta);
       return { ...i, x: f.cx + p.x, y: f.cy + p.y, rotation: norm(i.rotation + delta) };
     }));
-    this.frame = { ...f, angle: norm(f.angle + delta) };
+    const turned = new Map(items.map((i) => [i.id, i]));
+    this.commit(this.items.map((i) => turned.get(i.id) ?? i));
+    this.frame = { ...f, cx: f.cx + dx, cy: f.cy + dy, angle: norm(f.angle + delta) };
     this.emit();
   }
 
@@ -683,7 +756,7 @@ export class EditorStore {
     }
     const snaps: Record<string, ResourceDef> = {};
     for (const id of used) {
-      const d = this.resourceById.get(id) ?? this.snapshots[id];
+      const d = this.resourceById.get(id) ?? this.lookup(id);
       if (d) snaps[id] = d;
     }
     return { items: this.items, resourceSnapshots: snaps, tapes: this.tapes.length ? this.tapes : undefined, roomConfigVersion: this.room.configVersion, mapW: this.map.imgW || undefined };

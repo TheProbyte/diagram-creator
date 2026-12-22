@@ -1,12 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { DiagramSummary, User } from '../../shared/types';
-import { LOCATION_TREE, ROOMS_BY_ID, roomLabel } from '../../shared/locations';
+import { isBlankName, LOCATION_TREE, ROOMS_BY_ID, roomLabel } from '../../shared/locations';
 import { api } from '../api';
 import { navigate } from '../router';
 import { Icon } from '../ui/Icon';
 import { menuUnder, promptDialog, showMenu, toast, type MenuEntry } from '../ui/dialogs';
 import { AppHeader } from '../ui/AppHeader';
-import { dayOf, relTime, today } from '../ui/dates';
+import { dayOf, relTime, today, WEEKDAYS } from '../ui/dates';
 import { useKeys } from '../ui/keys';
 import { useSlide } from '../ui/motion';
 import { openReport } from '../ui/ReportDialog';
@@ -47,16 +47,13 @@ export function Dashboard({ user, onSignOut }: { user: User; onSignOut: () => vo
   // the last diagram of a campus was just deleted
   const inCampus = campuses.some((c) => c.id === campus) ? campus : '';
 
-  const { upcoming, rest } = useMemo(() => {
+  const shown = useMemo(() => {
     const needle = q.trim().toLowerCase();
-    const shown = (list ?? []).filter((d) => {
+    return (list ?? []).filter((d) => {
       const room = ROOMS_BY_ID.get(d.locationId);
       if (inCampus && room?.campusId !== inCampus) return false;
       return !needle || [d.name, roomLabel(d.locationId), room?.campusName].some((t) => t?.toLowerCase().includes(needle));
     }).sort((a, b) => (sort === 'name' ? a.name.localeCompare(b.name) : sort === 'created' ? b.createdAt - a.createdAt : b.updatedAt - a.updatedAt));
-    const t = today();
-    const soon = (d: DiagramSummary) => !!d.eventDate && d.eventDate >= t;
-    return { upcoming: shown.filter(soon).sort((a, b) => a.eventDate!.localeCompare(b.eventDate!)), rest: shown.filter((d) => !soon(d)) };
   }, [list, q, sort, inCampus]);
 
   // rooms this person uses, latest first
@@ -66,12 +63,12 @@ export function Dashboard({ user, onSignOut }: { user: User; onSignOut: () => vo
   const mineFirst = useMemo(() => [...setups].sort((a, b) => Number(myRooms.includes(b.locationId)) - Number(myRooms.includes(a.locationId))), [setups, myRooms]);
 
   const rename = async (d: DiagramSummary) => {
-    const name = await promptDialog({ title: 'Rename diagram', label: 'Diagram name', value: d.name, confirm: 'Rename' });
+    const name = await promptDialog({ title: 'Rename', label: 'Event name', value: isBlankName(d.name, d.locationId) ? '' : d.name, placeholder: "e.g. Women's Ministry Brunch", confirm: 'Rename' });
     if (!name || name === d.name) return;
     try { await api.renameDiagram(d.id, name); load(); } catch (e: any) { toast(e.message, 'error'); }
   };
   const duplicate = async (d: DiagramSummary) => {
-    try { await api.duplicateDiagram(d.id); toast('Diagram duplicated.', 'success'); load(); } catch (e: any) { toast(e.message, 'error'); }
+    try { await api.duplicateDiagram(d.id); toast('Copy made. It is at the top of My Diagrams.', 'success'); load(); } catch (e: any) { toast(e.message, 'error'); }
   };
   const remove = async (d: DiagramSummary) => {
     try {
@@ -85,10 +82,10 @@ export function Dashboard({ user, onSignOut }: { user: User; onSignOut: () => vo
   const itemsFor = (d: DiagramSummary): MenuEntry[] => [
     { label: 'Open', icon: 'open', onSelect: () => navigate(`/d/${d.id}`) },
     { label: 'Rename', icon: 'edit', onSelect: () => rename(d) },
-    { label: 'Duplicate', icon: 'copy', onSelect: () => duplicate(d) },
+    { label: 'Make a copy', icon: 'copy', onSelect: () => duplicate(d) },
     { label: 'Download or print', icon: 'download', onSelect: () => navigate(`/d/${d.id}?export=1`) },
     { label: 'Share a link…', icon: 'share', note: d.shared ? 'on' : undefined, onSelect: () => openShare(d) },
-    ...(user.role === 'manager' ? [{ label: 'Save as a ready-made setup…', icon: 'bookmark' as const, onSelect: () => saveAsSetup(d.id, d.name, d.locationId) }] : []),
+    ...(user.role === 'manager' ? [{ label: 'Save as a ready-made setup…', icon: 'bookmark' as const, onSelect: () => saveAsSetup(d.id, isBlankName(d.name, d.locationId) ? '' : d.name, d.locationId) }] : []),
     { label: 'New diagram in this room', icon: 'plus', onSelect: () => navigate(`/new/${d.locationId}`) },
     'divider',
     { label: 'Delete', icon: 'trash', danger: true, onSelect: () => remove(d) },
@@ -104,7 +101,8 @@ export function Dashboard({ user, onSignOut }: { user: User; onSignOut: () => vo
         <div className="thumb">
           {d.thumbVersion > 0 ? <img src={`/api/diagrams/${d.id}/thumb?v=${d.thumbVersion}`} alt="" loading="lazy" />
             : thumbs[d.locationId]?.thumbUrl ? <img src={thumbs[d.locationId].thumbUrl!} alt="" loading="lazy" /> : <Icon name="map" size={32} />}
-          {day && (
+          {d.weekday != null && <span className="day weekly" title={`Every ${WEEKDAYS[d.weekday]}`}><small>Every</small><b>{WEEKDAYS[d.weekday].slice(0, 3)}</b></span>}
+          {day && d.weekday == null && (
             <span className={`day ${d.eventDate! < today() ? 'past' : ''}`} title={day.toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })}>
               <small>{day.toLocaleDateString(undefined, { month: 'short' })}</small><b>{day.getDate()}</b>
             </span>
@@ -129,18 +127,17 @@ export function Dashboard({ user, onSignOut }: { user: User; onSignOut: () => vo
       <main className="container">
         <div className="page-head">
           <div>
-            <h1>My Diagrams</h1>
-            <p className="muted">Open a saved setup, or start a new one.</p>
+            <h1>Start a new diagram</h1>
+            <p className="muted">Pick a room and arrange the furniture.</p>
           </div>
           <div className="page-actions">
-            <button className="btn btn-ghost" onClick={() => navigate('/deleted')}><Icon name="trash" size={18} /> Recently Deleted</button>
             <button className="btn btn-primary btn-lg" onClick={() => navigate('/new')} title="Start a new diagram (N)"><Icon name="plus" /> New Diagram</button>
           </div>
         </div>
 
-        {(total > 0 || setups.length > 0) && (
-          <section className="quick" aria-label="Quick start">
-            {total > 0 && <><h2>Start in a room you use</h2>
+        {total > 0 && (
+          <section className="quick" aria-label="Start in a room you use">
+            <h2><Icon name="building" size={18} /> Start in a room you use</h2>
             <div className="quick-rooms">
               {myRooms.map((id) => {
                 const room = ROOMS_BY_ID.get(id)!;
@@ -159,18 +156,25 @@ export function Dashboard({ user, onSignOut }: { user: User; onSignOut: () => vo
                 );
               })}
               <button className="quick-room all" onClick={() => navigate('/new')}><span className="quick-pic"><Icon name="building" size={20} /></span><span className="quick-text"><b>All rooms</b></span></button>
-            </div></>}
-            {setups.length > 0 && <>
-              <h2>{total > 0 ? 'Or from a ready-made setup' : 'Start from a ready-made setup'}</h2>
-              <div className="quick-rooms">
-                {(allSetups ? mineFirst : mineFirst.slice(0, 5)).map((s) => <SetupCard key={s.id} setup={s} user={user} showRoom />)}
-                {!allSetups && setups.length > 5 && <button className="quick-room all" onClick={() => setAllSetups(true)}><span className="quick-pic"><Icon name="bookmark" size={20} /></span><span className="quick-text"><b>All {setups.length} setups</b></span></button>}
-              </div>
-            </>}
+            </div>
           </section>
         )}
-        {total > 0 && <>
+        {setups.length > 0 && (
+          <section className="quick ready" aria-label="Ready-made setups">
+            <h2><Icon name="bookmark" size={18} /> Ready-made setups</h2>
+            <p className="muted small">The furniture is already in place. Pick one and you get your own copy to change.</p>
+            <div className="quick-rooms">
+              {(allSetups ? mineFirst : mineFirst.slice(0, 5)).map((s) => <SetupCard key={s.id} setup={s} user={user} showRoom />)}
+              {!allSetups && setups.length > 5 && <button className="quick-room all" onClick={() => setAllSetups(true)}><span className="quick-pic"><Icon name="bookmark" size={20} /></span><span className="quick-text"><b>All {setups.length} setups</b></span></button>}
+            </div>
+          </section>
+        )}
 
+        <div className="mine-head">
+          <h2>My Diagrams</h2>
+          <button className="btn btn-ghost btn-sm" onClick={() => navigate('/deleted')}><Icon name="trash" size={16} /> Recently Deleted</button>
+        </div>
+        {total > 0 && <>
           <div className="filters">
             {campuses.length > 1 && (
               <div className="chips" role="group" aria-label="Campus">
@@ -180,7 +184,7 @@ export function Dashboard({ user, onSignOut }: { user: User; onSignOut: () => vo
             )}
             <div className="search-box">
               <Icon name="search" size={18} />
-              <input ref={search} className="input" type="search" placeholder="Search by name or room" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search diagrams"
+              <input ref={search} className="input" type="search" placeholder="Search by event or room" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search diagrams"
                 onKeyDown={(e) => { if (e.key === 'Escape') { setQ(''); e.currentTarget.blur(); } }} />
             </div>
             <select className="input select" value={sort} onChange={(e) => setSort(e.target.value as Sort)} aria-label="Sort">
@@ -201,19 +205,14 @@ export function Dashboard({ user, onSignOut }: { user: User; onSignOut: () => vo
             <button className="btn btn-primary btn-lg" onClick={() => navigate('/new')}><Icon name="plus" /> Create your first diagram</button>
           </div>
         )}
-        {total > 0 && !upcoming.length && !rest.length && (
+        {total > 0 && !shown.length && (
           <div className="empty">
             <p className="muted">No diagrams match your search.</p>
             <button className="btn" onClick={() => { setQ(''); setCampus(''); }}>Show all diagrams</button>
           </div>
         )}
 
-        <div ref={cards} className="card-groups">
-          {upcoming.length > 0 && <h2 className="group-title" data-flip="_soon"><Icon name="calendar" size={18} /> Coming up <i>{upcoming.length}</i></h2>}
-          {upcoming.length > 0 && <div className="grid">{upcoming.map(card)}</div>}
-          {upcoming.length > 0 && rest.length > 0 && <h2 className="group-title" data-flip="_rest"><Icon name="layers" size={18} /> Everything else <i>{rest.length}</i></h2>}
-          <div className="grid">{rest.map(card)}</div>
-        </div>
+        <div ref={cards} className="card-groups"><div className="grid">{shown.map(card)}</div></div>
       </main>
     </div>
   );

@@ -31,17 +31,6 @@ const range = (from: number, to: number) =>
 
 export const LOCATION_TREE: LocationNode[] = [
   {
-    id: 'bullard',
-    name: 'Bullard Campus',
-    children: [
-      { id: 'bullard-lobby', name: 'Lobby', kind: 'lobby', map: 'bullard lobby.png' },
-      { id: 'bullard-worship', name: 'Worship Center', kind: 'worship', map: 'bullard wc.png' },
-      { id: 'bullard-room-1', name: 'Room 1', kind: 'classroom', map: 'room 1.png' },
-      { id: 'bullard-room-2', name: 'Room 2', kind: 'classroom', map: 'room 2.png' },
-      { id: 'bullard-room-3', name: 'Room 3', kind: 'classroom', map: 'room 3.png' },
-    ],
-  },
-  {
     id: 'milburn',
     name: 'Milburn Campus',
     children: [
@@ -104,6 +93,17 @@ export const LOCATION_TREE: LocationNode[] = [
       },
     ],
   },
+  {
+    id: 'bullard',
+    name: 'Bullard Campus',
+    children: [
+      { id: 'bullard-lobby', name: 'Lobby', kind: 'lobby', map: 'bullard lobby.png' },
+      { id: 'bullard-worship', name: 'Worship Center', kind: 'worship', map: 'bullard wc.png' },
+      { id: 'bullard-room-1', name: 'Room 1', kind: 'classroom', map: 'room 1.png' },
+      { id: 'bullard-room-2', name: 'Room 2', kind: 'classroom', map: 'room 2.png' },
+      { id: 'bullard-room-3', name: 'Room 3', kind: 'classroom', map: 'room 3.png' },
+    ],
+  },
 ];
 
 export interface FlatRoom {
@@ -149,6 +149,10 @@ export function roomLabel(id: string): string {
   const parents = r.path.slice(1); // drop campus
   return [...parents, r.name].join(' · ');
 }
+
+/** What a diagram is called until someone names the event. */
+export const blankName = (locationId: string) => `${ROOMS_BY_ID.get(locationId)?.name ?? 'Room'} setup`;
+export const isBlankName = (name: string, locationId: string) => name.replace(/( \(copy( \d+)?\))+$/, '') === blankName(locationId);
 
 export function findNode(id: string, tree = LOCATION_TREE): LocationNode | undefined {
   for (const n of tree) {
