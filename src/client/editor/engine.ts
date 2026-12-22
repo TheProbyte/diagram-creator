@@ -33,6 +33,7 @@ type Interaction =
   | { kind: 'crop'; dir: Dir; crop0: { x: number; y: number; w: number; h: number } }
   | { kind: 'zoneMove'; zoneId: string; startW: { x: number; y: number }; zone0: RestrictedZone }
   | { kind: 'zoneResize'; zoneId: string; dir: Dir; zone0: RestrictedZone }
+  | { kind: 'tapeMove'; from: Tape; start: Pt; moved: boolean; last: Pt }
   | { kind: 'tape'; id: string; isNew: boolean; moved: boolean; start: Pt; fixed: Pt; last: Pt }
   | { kind: 'pinch' };
 
@@ -86,7 +87,7 @@ export class CanvasEngine {
   private pinch: { d: number; cx: number; cy: number; scale: number; ox: number; oy: number } | null = null;
   /** The measurement being dragged right now. Finished ones are in store.tapes. */
   tape: Tape | null = null;
-  private tapeButtons: { id: string; x: number; y: number }[] = [];
+  private tapeButtons: { id: string; x: number; y: number; label: { x: number; y: number; w: number; h: number } }[] = [];
   private probe: CanvasRenderingContext2D | null = null;
   private spaceDown = false;
   private ctrlDown = false;
@@ -435,6 +436,10 @@ export class CanvasEngine {
       return;
     }
 
+    // a finished measurement can be picked up by its label, even when furniture is underneath
+    const label = s.mode === 'normal' && this.hitTapeLabel(p);
+    if (label) { s.select([]); this.it = { kind: 'tapeMove', from: label, start: p, moved: false, last: p }; return; }
+
     // ---- handles on the current selection
     const h = this.hitHandle(p.x, p.y, touch);
     if (h && s.selection.length) {
@@ -474,6 +479,13 @@ export class CanvasEngine {
     // a near miss with a finger still counts: a tap selects it, a drag moves it only if it was already selected
     const near = touch && !under && s.mode === 'normal' ? this.nearItem(p.x, p.y) : null;
     if (near && s.selection.includes(near)) under = near;
+    const tape = !under && !e.shiftKey && s.mode === 'normal' ? this.hitTape(p, touch) : null;
+    if (tape) {
+      s.select([]);
+      this.it = tape.end ? { kind: 'tape', id: tape.t.id, isNew: false, moved: false, start: p, fixed: tape.end === 'a' ? tape.t.b : tape.t.a, last: p }
+        : { kind: 'tapeMove', from: tape.t, start: p, moved: false, last: p };
+      return;
+    }
     const lockedId = under && s.itemById(under)?.locked ? under : undefined;
     const hitId = lockedId ? null : under;
     this.it = { kind: 'pending', sx: p.x, sy: p.y, hitId, lockedId, nearId: near ?? undefined, shift: e.shiftKey, touch, pointerType: e.pointerType };
@@ -555,6 +567,7 @@ export class CanvasEngine {
         break;
       }
       case 'tape': this.doTape(p, e); break;
+      case 'tapeMove': this.doTapeMove(p, e); break;
       case 'move': this.doMove(p, e); break;
       case 'rotate': this.doRotate(p, e.ctrlKey || e.metaKey || e.shiftKey); break;
       case 'resize': this.doResize(p, e); break;
@@ -619,6 +632,7 @@ export class CanvasEngine {
         s.emit();
         break;
       case 'tape':
+      case 'tapeMove':
         this.finishTape();
         break;
       case 'move':
@@ -781,6 +795,43 @@ export class CanvasEngine {
     this.schedule();
   }
 
+  /** Slide a whole measurement around: same length, same angle. Shift keeps it going straight. */
+  private doTapeMove(p: Pt, e: { shiftKey: boolean; ctrlKey?: boolean; metaKey?: boolean }) {
+    const it = this.it as Extract<Interaction, { kind: 'tapeMove' }>;
+    it.last = p;
+    if (!it.moved && Math.hypot(p.x - it.start.x, p.y - it.start.y) < 4) return;
+    it.moved = true;
+    const { a, b } = it.from;
+    let dx = (p.x - it.start.x) / this.scale, dy = (p.y - it.start.y) / this.scale;
+    if (e.shiftKey) { if (Math.abs(dx) >= Math.abs(dy)) dy = 0; else dx = 0; }
+    else if (this.store.snapEnabled && !(e.ctrlKey || e.metaKey)) {
+      // its middle or an end lands on the center of a piece, or on another measurement
+      for (const q of [{ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }, a, b]) {
+        const to = this.tapePoint({ x: q.x + dx, y: q.y + dy }, it.from.id);
+        if (to) { dx = to.x - q.x; dy = to.y - q.y; break; }
+      }
+    }
+    this.tape = { id: it.from.id, a: { x: a.x + dx, y: a.y + dy }, b: { x: b.x + dx, y: b.y + dy } };
+    this.schedule();
+  }
+
+  private hitTapeLabel(p: Pt): Tape | undefined {
+    const hit = this.tapeButtons.find(({ label: l }) => Math.abs(p.x - l.x) < l.w / 2 + 2 && Math.abs(p.y - l.y) < l.h / 2 + 4);
+    return hit && this.store.tapes.find((t) => t.id === hit.id);
+  }
+
+  /** The measurement line under this point, and which end if it's right at one. */
+  private hitTape(p: Pt, touch: boolean): { t: Tape; end?: 'a' | 'b' } | null {
+    const w = this.toWorld(p.x, p.y);
+    for (const t of [...this.store.tapes].reverse()) {
+      if (distToSegment(w, t.a, t.b) * this.scale > (touch ? 18 : 9)) continue;
+      const reach = Math.min(touch ? 22 : 10, (Math.hypot(t.a.x - t.b.x, t.a.y - t.b.y) * this.scale) / 4); // leave the middle free on short ones
+      const at = (e: Pt) => Math.hypot(e.x - w.x, e.y - w.y) * this.scale < reach;
+      return { t, end: at(t.a) ? 'a' : at(t.b) ? 'b' : undefined };
+    }
+    return null;
+  }
+
   private finishTape() {
     const t = this.tape, s = this.store;
     this.tape = null;
@@ -796,7 +847,7 @@ export class CanvasEngine {
     this.tapeButtons = [];
     if (this.store.mode !== 'normal') return;
     for (const t of this.store.tapes) if (t.id !== this.tape?.id) this.drawTape(ctx, t, true);
-    if (this.tape) this.drawTape(ctx, this.tape, false);
+    if (this.tape) this.drawTape(ctx, this.tape, this.it.kind === 'tapeMove');
   }
 
   private drawTape(ctx: CanvasRenderingContext2D, t: Tape, done: boolean) {
@@ -842,7 +893,7 @@ export class CanvasEngine {
     ctx.strokeStyle = '#fff';
     ctx.lineWidth = 2;
     ctx.beginPath(); ctx.moveTo(bx - 4, y - 4); ctx.lineTo(bx + 4, y + 4); ctx.moveTo(bx + 4, y - 4); ctx.lineTo(bx - 4, y + 4); ctx.stroke();
-    this.tapeButtons.push({ id: t.id, x: bx, y });
+    this.tapeButtons.push({ id: t.id, x: bx, y, label: { x, y, w, h } });
   }
 
   private doRotate(p: { x: number; y: number }, snapKey: boolean) {
@@ -982,6 +1033,7 @@ export class CanvasEngine {
     // pressing or releasing Shift mid-drag straightens or frees the move right away
     if (e.key === 'Shift' && this.it.kind === 'move' && this.it.last) this.doMove(this.it.last, e);
     if (e.key === 'Shift' && this.it.kind === 'tape') this.doTape(this.it.last, e);
+    if (e.key === 'Shift' && this.it.kind === 'tapeMove') this.doTapeMove(this.it.last, e);
     if (e.key === 'Alt' && this.it.kind !== 'none') e.preventDefault(); // keep Alt+drag from opening the browser menu
     if (e.code === 'Space') {
       const t = e.target as HTMLElement;
@@ -1002,12 +1054,14 @@ export class CanvasEngine {
       else if (this.hitZone(sx, sy)) cursor = 'move';
       else cursor = 'grab';
     } else if (this.store.mode === 'normal' && this.hitTapeX({ x: sx, y: sy }, false)) cursor = 'pointer';
+    else if (this.store.mode === 'normal' && this.hitTapeLabel({ x: sx, y: sy })) cursor = 'move';
     else if (this.store.tool === 'measure') cursor = 'crosshair';
     else if (h) {
       cursor = h.kind === 'rotate' ? 'grab' : h.kind === 'resize' ? rotatedCursor(h.dir, this.store.frame?.angle ?? 0) : 'crosshair';
     } else {
       hover = this.hitItem(sx, sy);
       if (hover) cursor = this.store.itemById(hover)?.locked ? 'pointer' : 'move';
+      else if (this.store.mode === 'normal') { const t = this.hitTape({ x: sx, y: sy }, false); if (t) cursor = t.end ? 'crosshair' : 'move'; }
     }
     if (hover !== this.hoverId) { this.hoverId = hover; this.schedule(); }
     this.canvas.style.cursor = cursor;

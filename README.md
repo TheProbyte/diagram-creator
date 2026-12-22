@@ -126,6 +126,7 @@ shadows, font, toolbar/sidebar sizes) is in **`src/client/theme.css`**.
 Below 820px wide the editor switches to its phone layout (`PHONE` in
 `src/client/ui/touch.ts`, matched in `app.css`): tap the name to rename, tools sit
 in a dock at the bottom, and panels open as sheets that close with a swipe down.
+Measurements can be dragged by their line or label, on phones and computers; an end stretches them.
 While turning an item with one finger, a second finger anywhere snaps to 15° steps.
 Below 640px every dialog is a sheet too.
 
