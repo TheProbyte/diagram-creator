@@ -5,7 +5,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { execFileSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 
 const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
 const dir = path.join(root, 'public', 'maps');
@@ -15,15 +16,22 @@ const BUCKET = 'northpointe-room-setups';
 fs.mkdirSync(path.dirname(stateFile), { recursive: true });
 const state = fs.existsSync(stateFile) ? JSON.parse(fs.readFileSync(stateFile, 'utf8')) : {};
 const files = fs.existsSync(dir) ? fs.readdirSync(dir).filter((f) => f.endsWith('.webp')) : [];
+const run = promisify(execFile);
 let sent = 0;
-for (const f of files) {
-  const p = path.join(dir, f);
-  const hash = crypto.createHash('md5').update(fs.readFileSync(p)).digest('hex');
-  if (state[f] === hash) continue;
-  execFileSync('npx', ['wrangler', 'r2', 'object', 'put', `${BUCKET}/static-maps/${f}`, '--file', p, '--content-type', 'image/webp', local ? '--local' : '--remote'], { stdio: ['ignore', 'ignore', 'inherit'], cwd: root });
-  state[f] = hash;
-  fs.writeFileSync(stateFile, JSON.stringify(state, null, 2));
-  sent++;
-  console.log(`uploaded ${f}`);
+const queue = files
+  .map((f) => ({ f, p: path.join(dir, f) }))
+  .map((x) => ({ ...x, hash: crypto.createHash('md5').update(fs.readFileSync(x.p)).digest('hex') }))
+  .filter((x) => state[x.f] !== x.hash);
+const total = queue.length;
+async function worker() {
+  for (let x = queue.shift(); x; x = queue.shift()) {
+    await run('npx', ['wrangler', 'r2', 'object', 'put', `${BUCKET}/static-maps/${x.f}`, '--file', x.p, '--content-type', 'image/webp', local ? '--local' : '--remote'], { cwd: root });
+    state[x.f] = x.hash;
+    fs.writeFileSync(stateFile, JSON.stringify(state, null, 2));
+    sent++;
+    console.log(`uploaded ${x.f} (${sent}/${total})`);
+  }
 }
+// The local store is a single SQLite file, so write to it one at a time.
+await Promise.all(Array.from({ length: local ? 1 : 4 }, worker));
 console.log(`${sent} map file(s) uploaded, ${files.length - sent} unchanged.`);

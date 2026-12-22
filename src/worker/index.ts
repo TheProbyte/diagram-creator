@@ -6,6 +6,7 @@ import { ROOMS_BY_ID } from '../shared/locations';
 import { defaultResourcesFor } from '../shared/defaultResources';
 import type { DiagramDoc, EventInfo, MapConfig, ResourceDef, Role, User } from '../shared/types';
 import mapManifest from '../shared/generated/maps.json';
+import mapSettings from '../shared/mapSettings.json';
 import { ASSETS } from './generated/assets';
 
 export interface Env {
@@ -20,6 +21,8 @@ export interface Env {
 
 type Manifest = Record<string, { w: number; h: number; display: string; thumb: string }>;
 const MAPS = mapManifest as Manifest;
+/** Starting scale and crop for each official map, measured from its own reference sidebar. */
+const MAP_SETTINGS = mapSettings as unknown as Record<string, { pxPerFoot: number; crop: [number, number, number, number] } | undefined>;
 
 const SESSION_COOKIE = 'np_session';
 const SESSION_DAYS = 30;
@@ -146,20 +149,32 @@ function staticMap(locationId: string) {
 function defaultConfig(locationId: string): StoredConfig {
   const m = staticMap(locationId);
   const w = m?.w ?? 0, h = m?.h ?? 0;
-  return { imageKey: null, thumbKey: null, imgW: w, imgH: h, pxPerFoot: DEFAULT_PX_PER_FOOT, calibrated: false, crop: { x: 0, y: 0, w, h }, zones: [] };
+  const preset = m && MAP_SETTINGS[ROOMS_BY_ID.get(locationId)!.map!];
+  const [cx, cy, cw, ch] = preset?.crop ?? [0, 0, w, h];
+  return {
+    imageKey: null, thumbKey: null, imgW: w, imgH: h,
+    pxPerFoot: preset?.pxPerFoot ?? DEFAULT_PX_PER_FOOT, calibrated: !!preset,
+    crop: { x: cx, y: cy, w: cw, h: ch }, zones: [],
+  };
 }
 
-function toMapConfig(locationId: string, c: StoredConfig, version: number): MapConfig {
+/** Combine what a manager saved with the official map. If the official map was
+ *  added or replaced since then, its own scale and crop win over the old numbers. */
+function resolveConfig(locationId: string, stored: Partial<StoredConfig>): StoredConfig {
+  const d = defaultConfig(locationId);
+  const c = { ...d, ...stored };
+  if (c.imageKey || !d.imgW || (c.imgW === d.imgW && c.imgH === d.imgH)) return c;
+  const k = c.imgW > 0 ? d.imgW / c.imgW : 1;
+  return { ...d, zones: c.zones.map((z) => ({ ...z, x: z.x * k, y: z.y * k, w: z.w * k, h: z.h * k })) };
+}
+
+function toMapConfig(locationId: string, c: StoredConfig): MapConfig {
   if (c.imageKey) {
     return { ...pickMap(c), imageUrl: `/api/files/${c.imageKey}`, thumbUrl: c.thumbKey ? `/api/files/${c.thumbKey}` : `/api/files/${c.imageKey}`, source: 'upload' };
   }
   const m = staticMap(locationId);
   if (!m) return { ...pickMap(c), imageUrl: null, thumbUrl: null, source: 'none' };
-  // If the static file changed size since the config was saved, keep the stored numbers
-  // only when they match; otherwise fall back to the file's real size.
-  const sameSize = c.imgW === m.w && c.imgH === m.h;
-  const base = sameSize ? c : { ...c, imgW: m.w, imgH: m.h, crop: { x: 0, y: 0, w: m.w, h: m.h } };
-  return { ...pickMap(base), imageUrl: m.display, thumbUrl: m.thumb, source: 'static' };
+  return { ...pickMap(c), imageUrl: m.display, thumbUrl: m.thumb, source: 'static' };
 }
 
 function pickMap(c: StoredConfig) {
@@ -171,7 +186,7 @@ async function loadConfig(env: Env, locationId: string): Promise<{ config: Store
     .bind(locationId)
     .first<{ config_json: string; version: number; seeded: number }>();
   if (!row) return { config: defaultConfig(locationId), version: 0, seeded: false };
-  return { config: { ...defaultConfig(locationId), ...JSON.parse(row.config_json) }, version: row.version, seeded: !!row.seeded };
+  return { config: resolveConfig(locationId, JSON.parse(row.config_json)), version: row.version, seeded: !!row.seeded };
 }
 
 async function saveConfig(env: Env, locationId: string, config: StoredConfig, userId: string | null, seeded = true): Promise<number> {
@@ -192,7 +207,7 @@ async function loadResources(env: Env, locationId: string): Promise<ResourceDef[
 }
 
 async function ensureSeeded(env: Env, locationId: string) {
-  const { config, seeded } = await loadConfig(env, locationId);
+  const { seeded } = await loadConfig(env, locationId);
   if (seeded) return;
   const room = ROOMS_BY_ID.get(locationId)!;
   const defs = defaultResourcesFor(locationId, room.kind);
@@ -203,7 +218,7 @@ async function ensureSeeded(env: Env, locationId: string) {
     env.DB.prepare(
       `INSERT INTO room_configs (location_id, config_json, version, seeded, updated_at) VALUES (?, ?, 1, 1, ?)
        ON CONFLICT(location_id) DO UPDATE SET seeded = 1`,
-    ).bind(locationId, JSON.stringify(config), now()),
+    ).bind(locationId, '{}', now()), // empty = keep following the official map's settings
   );
   await env.DB.batch(stmts);
 }
@@ -219,7 +234,7 @@ async function getRoom(env: Env, locationId: string) {
   await ensureSeeded(env, locationId);
   const { config, version } = await loadConfig(env, locationId);
   const resources = await loadResources(env, locationId);
-  return { locationId, configVersion: version, map: toMapConfig(locationId, config, version), resources };
+  return { locationId, configVersion: version, map: toMapConfig(locationId, config), resources };
 }
 
 function validateResource(locationId: string, r: ResourceDef, existingIds: Set<string>): ResourceDef {
@@ -313,8 +328,8 @@ route('GET', '/api/locations', async (req, env) => {
   const out: Record<string, { available: boolean; thumbUrl: string | null }> = {};
   for (const [id] of ROOMS_BY_ID) {
     const s = stored.get(id);
-    const cfg: StoredConfig = s ? { ...defaultConfig(id), ...JSON.parse(s.config_json) } : defaultConfig(id);
-    const m = toMapConfig(id, cfg, s?.version ?? 0);
+    const cfg: StoredConfig = s ? resolveConfig(id, JSON.parse(s.config_json)) : defaultConfig(id);
+    const m = toMapConfig(id, cfg);
     out[id] = { available: m.source !== 'none', thumbUrl: m.thumbUrl };
   }
   return json({ locations: out });
@@ -385,7 +400,7 @@ route('DELETE', '/api/rooms/:id/map-image', async (req, env, p) => {
   requireRoom(p.id);
   const { config } = await loadConfig(env, p.id);
   const d = defaultConfig(p.id);
-  const version = await saveConfig(env, p.id, { ...config, imageKey: null, thumbKey: null, imgW: d.imgW, imgH: d.imgH, crop: d.crop, calibrated: false }, user.id);
+  const version = await saveConfig(env, p.id, { ...d, zones: config.zones }, user.id);
   return json({ ok: true, configVersion: version });
 });
 

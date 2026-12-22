@@ -12,6 +12,9 @@ const srcDir = path.join(root, 'maps');
 const outDir = path.join(root, 'public', 'maps');
 const manifestPath = path.join(root, 'src', 'shared', 'generated', 'maps.json');
 
+const settingsPath = path.join(root, 'src', 'shared', 'mapSettings.json');
+const settings = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
+
 const DISPLAY_MAX = 6000; // px on the long side
 const THUMB_MAX = 640;
 
@@ -40,8 +43,11 @@ for (const file of files) {
       .resize({ width: DISPLAY_MAX, height: DISPLAY_MAX, fit: 'inside', withoutEnlargement: true })
       .webp({ quality: 92, effort: 4 })
       .toFile(displayOut);
-  if (!fresh(thumbOut))
+  // Thumbnails show just the room, without the reference sidebar.
+  const [left, top, width, height] = settings[file]?.crop ?? [0, 0, meta.width, meta.height];
+  if (!fresh(thumbOut) || fs.statSync(thumbOut).mtimeMs < fs.statSync(settingsPath).mtimeMs)
     await sharp(input, { limitInputPixels: false })
+      .extract({ left, top, width, height })
       .resize({ width: THUMB_MAX, height: THUMB_MAX, fit: 'inside' })
       .webp({ quality: 80 })
       .toFile(thumbOut);
