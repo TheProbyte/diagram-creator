@@ -86,7 +86,6 @@ export const LOCATION_TREE: LocationNode[] = [
           { id: 'milburn-out-sm-lawn', name: 'Student Ministries Lawn', kind: 'outdoor', map: 'stumin lawn.png' },
           { id: 'milburn-out-wc-lawn', name: 'Worship Center Lawn / Patio', kind: 'outdoor', map: 'wc lawn.png' },
           { id: 'milburn-out-lobby-lawn', name: 'Lobby / Patio / Lawn', kind: 'outdoor', map: 'lobby-patio-lawn Oct 2025.png' },
-          { id: 'milburn-out-patio-lobby', name: 'Patio + Lobby', kind: 'outdoor', map: 'patio-lobby.png' },
           { id: 'milburn-out-origin-lawn', name: 'Origin Lawn', kind: 'outdoor', map: 'ORIGIN lawn.png' },
           { id: 'milburn-out-campus', name: 'Whole Campus', kind: 'outdoor', map: 'full map.png' },
         ],

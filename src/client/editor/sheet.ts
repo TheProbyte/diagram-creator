@@ -31,7 +31,7 @@ interface SceneInput {
 }
 
 /** Draw the cropped map and items so that the crop fills (w × h) at (x, y). */
-function drawScene(ctx: CanvasRenderingContext2D, s: SceneInput, x: number, y: number, w: number, h: number) {
+function drawScene(ctx: CanvasRenderingContext2D, s: SceneInput, x: number, y: number, w: number, h: number, zoom = 1) {
   const c = s.map.crop;
   const k = w / c.w;
   ctx.save();
@@ -45,7 +45,7 @@ function drawScene(ctx: CanvasRenderingContext2D, s: SceneInput, x: number, y: n
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = 'high';
   if (s.image) ctx.drawImage(s.image, 0, 0, s.map.imgW, s.map.imgH);
-  for (const it of s.items) drawItem(ctx, it, s.lookup, s.ppf, { scale: k });
+  for (const it of s.items) drawItem(ctx, it, s.lookup, s.ppf, { scale: k * zoom });
   ctx.restore();
 }
 
@@ -89,16 +89,18 @@ export function formatDate(d: string, short = false) {
 }
 /** "Every Sunday", the date, or nothing yet. */
 export const eventWhen = (e: EventInfo) => (e.weekday != null ? `Every ${WEEKDAYS[e.weekday]}` : e.eventDate ? formatDate(e.eventDate) : '');
-/** Follows "Set up by": just the time when it's the same day, otherwise the day too. */
-export function setupWhen(e: EventInfo) {
-  const n = e.setupDaysBefore ?? 0, time = formatTime(e.setupBy);
-  if (!n) return time;
-  if (e.weekday != null) return `${time} on ${WEEKDAYS[(((e.weekday - n) % 7) + 7) % 7]}`;
-  if (!e.eventDate) return `${time} ${n === 1 ? 'the day before' : `${n} days before`}`;
+/** Which day to set up, when it isn't the day of the event. */
+function setupDay(e: EventInfo) {
+  const n = e.setupDaysBefore ?? 0;
+  if (!n) return '';
+  if (e.weekday != null) return `on ${WEEKDAYS[(((e.weekday - n) % 7) + 7) % 7]}`;
+  if (!e.eventDate) return n === 1 ? 'the day before' : `${n} days before`;
   const d = dayOf(e.eventDate);
   d.setDate(d.getDate() - n);
-  return `${time} on ${formatDate(isoDay(d), true)}`;
+  return `on ${formatDate(isoDay(d), true)}`;
 }
+/** Follows "Set up by": just the time when it's the same day, otherwise the day too. */
+export const setupWhen = (e: EventInfo) => `${formatTime(e.setupBy)} ${setupDay(e)}`.trim();
 export const sheetFileName = (e: EventInfo, name: string) =>
   `${`${e.eventName || name}`.replace(/[^\w\- ]+/g, '').trim() || 'setup'}${e.weekday != null ? ` ${WEEKDAYS[e.weekday]}s` : e.eventDate ? ` ${e.eventDate}` : ''}.png`;
 
@@ -130,113 +132,152 @@ export interface SheetInput extends SceneInput {
   diagramName: string;
 }
 
-export function renderSheet(s: SheetInput): HTMLCanvasElement {
-  const c = s.map.crop;
-  const aspect = c.h / c.w;
-  // map area: high resolution but bounded so the PNG stays reasonable
-  let mapW = Math.min(4200, Math.max(2400, c.w));
-  let mapH = mapW * aspect;
-  if (mapH > 4200) { mapH = 4200; mapW = mapH / aspect; }
-  const W = Math.max(2400, Math.round(mapW + 0));
-  const M = Math.round(W * 0.04); // outer margin
-  const innerW = W - M * 2;
-  mapW = Math.min(mapW, innerW);
-  mapH = mapW * aspect;
-  const u = W / 100; // typographic unit
+const INK = '#1d1d1b', SOFT = '#6b685f', GREEN = '#2f6b55', PANEL = '#f4f2ec', LINE = '#dedbd2';
+const PAGE = 1000; // the sheet is laid out this wide, then drawn as big as it can be
+const MAX_PIXELS = 16_000_000; // phones can't make bigger pictures
 
+export function renderSheet(s: SheetInput): HTMLCanvasElement {
+  const c = s.map.crop, e = s.event, aspect = c.h / c.w;
   const room = ROOMS_BY_ID.get(s.locationId);
   const summary = resourceSummary(s.items, s.lookup);
-
-  // measure bottom section height first
-  const meas = document.createElement('canvas').getContext('2d')!;
-  meas.font = `500 ${u * 1.45}px ${FONT}`;
-  const colW = (innerW - M) / 2;
-  const notes = s.event.notes.trim();
-  const noteLines = notes ? notes.split('\n').filter(Boolean).flatMap((l) => wrap(meas, '•  ' + l.replace(/^[-•*]\s*/, ''), colW)) : ['None'];
-  const resLines = summary.lines.length ? [...summary.lines.map((l) => '•  ' + l), ...summary.notes.map((n) => '   ' + n)] : [summary.notes.length ? 'No extra furniture' : 'No furniture — room should be cleared', ...summary.notes.map((n) => '   ' + n)];
-  const lineH = u * 2.15;
-  const bottomH = u * 4 + Math.max(resLines.length, noteLines.length) * lineH + u * 2;
-
-  const headerH = u * 17;
-  const H = Math.round(M + headerH + mapH + u * 3 + bottomH + u * 4 + M * 0.6);
   const canvas = document.createElement('canvas');
-  canvas.width = W;
-  canvas.height = H;
   const ctx = canvas.getContext('2d')!;
-  ctx.fillStyle = '#ffffff';
-  ctx.fillRect(0, 0, W, H);
-  ctx.textBaseline = 'alphabetic';
-  ctx.textAlign = 'left';
-
-  // ---- header
-  let y = M;
-  ctx.fillStyle = '#2f6b55';
-  ctx.font = `700 ${u * 1.2}px ${FONT}`;
-  ctx.fillText('NORTHPOINTE COMMUNITY CHURCH  ·  ROOM SETUP', M, y + u * 1.2);
-  ctx.fillStyle = '#1d1d1b';
-  ctx.font = `800 ${u * 3.4}px ${FONT}`;
-  ctx.fillText(s.event.eventName || s.diagramName, M, y + u * 5.2);
-  y += u * 7.2;
-  const fields: [string, string][] = [
-    ['Ministry / Department', s.event.ministry || '—'],
-    ['Campus', room?.campusName ?? '—'],
-    ['Room', room ? [...room.path.slice(1), room.name].join(' · ') : '—'],
-    [s.event.weekday != null ? 'Weekly event' : 'Event date', eventWhen(s.event) || '—'],
-    ['Event starts', formatTime(s.event.startTime)],
-    ['Set up by', setupWhen(s.event)],
-  ];
-  const cols = 3;
-  const fw = innerW / cols;
-  fields.forEach(([label, value], i) => {
-    const fx = M + (i % cols) * fw;
-    const fy = y + Math.floor(i / cols) * u * 4.6;
-    ctx.fillStyle = '#7a776d';
-    ctx.font = `600 ${u * 1.05}px ${FONT}`;
-    ctx.fillText(label.toUpperCase(), fx, fy + u * 1.1);
-    ctx.fillStyle = i === 5 ? '#b23a26' : '#1d1d1b';
-    ctx.font = `${i === 5 ? 800 : 600} ${u * 1.7}px ${FONT}`;
-    let v = value;
-    while (ctx.measureText(v).width > fw - u * 2 && v.length > 4) v = v.slice(0, -2);
-    if (v !== value) v = v.trimEnd() + '…';
-    ctx.fillText(v, fx, fy + u * 3.2);
-  });
-  y = M + headerH;
-
-  // ---- map
-  const mx = M + (innerW - mapW) / 2;
-  drawScene(ctx, s, mx, y, mapW, mapH);
-  ctx.strokeStyle = '#d8d5cc';
-  ctx.lineWidth = Math.max(2, u * 0.12);
-  ctx.strokeRect(mx, y, mapW, mapH);
-  y += mapH + u * 3;
-
-  // ---- bottom: resources + notes
-  const drawList = (title: string, lines: string[], x: number, extra = '') => {
-    ctx.fillStyle = '#1d1d1b';
-    ctx.font = `800 ${u * 1.9}px ${FONT}`;
-    ctx.fillText(title, x, y + u * 2);
-    if (extra) {
-      const at = x + ctx.measureText(title + '  ').width;
-      ctx.fillStyle = '#2f6b55';
-      ctx.fillText(extra, at, y + u * 2);
+  const M = 40, inner = PAGE - M * 2, GAP = 28;
+  const font = (weight: number, size: number) => { ctx.font = `${weight} ${size}px ${FONT}`; };
+  /** Make the words a little smaller, or use two lines, so they are never cut off. */
+  const fit = (text: string, weight: number, size: number, min: number, maxW: number) => {
+    for (let z = size; ; z -= 1) {
+      font(weight, z);
+      if (ctx.measureText(text).width <= maxW) return { lines: [text], size: z };
+      if (z <= min) break;
     }
-    ctx.font = `500 ${u * 1.45}px ${FONT}`;
-    lines.forEach((ln, i) => {
-      ctx.fillStyle = ln.startsWith('   ') ? '#7a776d' : '#2b2a26';
-      ctx.fillText(ln, x, y + u * 4.6 + i * lineH);
-    });
+    font(weight, min);
+    return { lines: wrap(ctx, text, maxW), size: min };
   };
-  drawList('Resources Needed', resLines, M, summary.seats ? `·  Seats: ${summary.seats}` : '');
-  drawList('Additional Notes', noteLines, M + colW + M);
-  y += bottomH;
+
+  // ---- measure
+  const title = fit(e.eventName || s.diagramName, 800, 58, 44, inner);
+  const titleLine = title.size * 1.12;
+  const facts = [
+    { label: 'Room', value: room?.name ?? '—', sub: room?.path.join(' · ') ?? '', w: 0.3 },
+    e.weekday != null
+      ? { label: 'When', value: eventWhen(e), sub: 'Weekly event', w: 0.27 }
+      : { label: 'When', value: e.eventDate ? dayOf(e.eventDate).toLocaleDateString(undefined, { weekday: 'long' }) : '—', sub: e.eventDate ? dayOf(e.eventDate).toLocaleDateString(undefined, { month: 'long', day: 'numeric', year: 'numeric' }) : '', w: 0.27 },
+    { label: 'Event starts', value: formatTime(e.startTime), sub: '', w: 0.2 },
+    { label: 'Set up by', value: formatTime(e.setupBy), sub: setupDay(e), w: 0.23 },
+  ].map((f) => {
+    const w = (inner - 12 * 3) * f.w, room = w - 32;
+    return { ...f, w, value: fit(f.value, 800, 30, 21, room), sub: f.sub ? fit(f.sub, 500, 18, 14, room) : null };
+  });
+  // every box's big words sit on the same line, whatever their size
+  const factsH = 60 + 34 + Math.max(...facts.map((f) => (f.value.lines.length - 1) * f.value.size * 1.15 + (f.sub ? 6 + f.sub.lines.length * f.sub.size * 1.3 : 0)));
+  const headerH = 34 + title.lines.length * titleLine + (e.ministry ? 36 : 0) + 20 + factsH;
+
+  // A tall map gets the lists beside it; otherwise they go underneath.
+  const beside = aspect > 1.15;
+  const mapW = beside ? inner * 0.62 : inner, mapH = mapW * aspect;
+  const LIST = 25, LIST_LINE = 37;
+  font(700, LIST);
+  const rows = summary.lines.map((l) => /^(\d+) (.*)$/.exec(l)?.slice(1) ?? ['', l]);
+  const numW = Math.max(0, ...rows.map(([n]) => ctx.measureText(n).width)) + 14;
+  const listW = beside ? inner - mapW - GAP : (inner - GAP) * 0.6;
+  const noteW = beside ? listW : inner - listW - GAP;
+  const twoCols = !beside && rows.length > 5;
+  const rowW = twoCols ? (listW - GAP) / 2 : listW;
+  font(500, LIST);
+  const furniture = rows.map(([n, name]) => ({ n, lines: wrap(ctx, name, rowW - (n ? numW : 0)) }));
+  font(500, 18);
+  const asides = summary.notes.flatMap((n) => wrap(ctx, n, listW));
+  if (!rows.length) furniture.push({ n: '', lines: [summary.notes.length ? 'No extra furniture' : 'No furniture. Clear the room.'] });
+  const half = twoCols ? Math.ceil(furniture.length / 2) : furniture.length;
+  const columns = [furniture.slice(0, half), furniture.slice(half)];
+  const tall = (col: typeof furniture) => col.reduce((h, r) => h + 8 + (r.lines.length - 1) * 30 + LIST_LINE - 8, 0);
+  const listH = Math.max(...columns.map(tall));
+  const furnitureH = 48 + listH + (asides.length ? 8 + asides.length * 25 : 0);
+  font(500, 23);
+  const noteLines = e.notes.trim() ? e.notes.trim().split('\n').filter((l) => l.trim()).map((l) => wrap(ctx, l.trim().replace(/^[-•*]\s*/, ''), noteW - 22)) : [];
+  const notesH = 48 + (noteLines.length ? noteLines.reduce((h, l) => h + l.length * 31 + 7, 0) : 31);
+  const listsH = beside ? furnitureH + GAP + notesH : Math.max(furnitureH, notesH);
+  const bodyH = beside ? Math.max(mapH, listsH) : mapH + GAP + listsH;
+  const H = M + headerH + 24 + bodyH + 24 + 30 + M * 0.6;
+
+  // ---- as sharp as the map allows, without getting too big
+  const k = Math.min(4.2, Math.max(2.4, c.w / mapW), Math.sqrt(MAX_PIXELS / (PAGE * H)));
+  canvas.width = Math.round(PAGE * k);
+  canvas.height = Math.round(H * k);
+  ctx.scale(k, k);
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, PAGE, H);
+  ctx.textBaseline = 'alphabetic';
+  const text = (t: string, x: number, y: number, weight: number, size: number, color: string) => { font(weight, size); ctx.fillStyle = color; ctx.fillText(t, x, y); };
+  const box = (x: number, y: number, w: number, h: number, r: number) => { ctx.beginPath(); ctx.roundRect(x, y, w, h, r); };
+
+  // ---- heading
+  let y = M;
+  text('Room Setup', M, y + 17, 700, 20, GREEN);
+  ctx.textAlign = 'right';
+  text('Northpointe Community Church', PAGE - M, y + 17, 500, 18, SOFT);
+  ctx.textAlign = 'left';
+  y += 34;
+  for (const l of title.lines) { text(l, M - 2, y + title.size * 0.92, 800, title.size, INK); y += titleLine; }
+  if (e.ministry) { const m = fit(e.ministry, 500, 25, 16, inner); text(m.lines[0], M, y + 25, 500, m.size, SOFT); y += 36; }
+  y += 20;
+  let x = M;
+  facts.forEach((f, i) => {
+    const main = i === 3;
+    ctx.fillStyle = main ? GREEN : PANEL;
+    box(x, y, f.w, factsH, 14); ctx.fill();
+    text(f.label, x + 16, y + 30, 600, 17, main ? '#d5e8df' : SOFT);
+    let ty = y + 38 + 34;
+    f.value.lines.forEach((l, j) => { if (j) ty += f.value.size * 1.15; text(l, x + 16, ty - 4, 800, f.value.size, main ? '#ffffff' : INK); });
+    ty += 6;
+    if (f.sub) for (const l of f.sub.lines) { ty += f.sub.size * 1.3; text(l, x + 16, ty - 4, 500, f.sub.size, main ? '#ffffff' : SOFT); }
+    x += f.w + 12;
+  });
+  y += factsH + 24;
+
+  // ---- the room
+  ctx.save();
+  box(M, y, mapW, mapH, 10); ctx.clip();
+  drawScene(ctx, s, M, y, mapW, mapH, k);
+  ctx.restore();
+  ctx.strokeStyle = LINE; ctx.lineWidth = 1.5;
+  box(M, y, mapW, mapH, 10); ctx.stroke();
+
+  // ---- furniture and notes
+  const heading = (t: string, hx: number, hy: number, w: number, right = '') => {
+    text(t, hx, hy + 24, 800, 27, INK);
+    if (right) { ctx.textAlign = 'right'; text(right, hx + w, hy + 24, 800, 27, GREEN); ctx.textAlign = 'left'; }
+    ctx.strokeStyle = LINE; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(hx, hy + 38); ctx.lineTo(hx + w, hy + 38); ctx.stroke();
+  };
+  const lx = beside ? M + mapW + GAP : M, ly = beside ? y : y + mapH + GAP;
+  heading('Furniture', lx, ly, listW, summary.seats ? `${summary.seats.toLocaleString()} seat${summary.seats === 1 ? '' : 's'}` : '');
+  columns.forEach((col, i) => {
+    const cx = lx + i * (rowW + GAP);
+    let cy = ly + 48;
+    for (const r of col) {
+      if (r.n) { ctx.textAlign = 'right'; text(r.n, cx + numW - 14, cy + 27, 800, LIST, INK); ctx.textAlign = 'left'; }
+      r.lines.forEach((l, j) => text(l, cx + (r.n ? numW : 0), cy + 27 + j * 30, 500, LIST, INK));
+      cy += LIST_LINE + (r.lines.length - 1) * 30;
+    }
+  });
+  asides.forEach((l, i) => text(l, lx, ly + 48 + listH + 8 + 18 + i * 25, 500, 18, SOFT));
+
+  const nx = beside ? lx : M + listW + GAP;
+  let ny = beside ? ly + furnitureH + GAP : ly;
+  heading('Notes', nx, ny, noteW);
+  ny += 48;
+  if (!noteLines.length) text('None', nx, ny + 26, 500, 23, SOFT);
+  for (const l of noteLines) {
+    ctx.fillStyle = GREEN;
+    ctx.beginPath(); ctx.arc(nx + 6, ny + 18, 4, 0, Math.PI * 2); ctx.fill();
+    for (const t of l) { text(t, nx + 22, ny + 26, 500, 23, INK); ny += 31; }
+    ny += 7;
+  }
 
   // ---- footer
-  ctx.strokeStyle = '#e6e3db';
-  ctx.lineWidth = 2;
-  ctx.beginPath(); ctx.moveTo(M, y + u); ctx.lineTo(W - M, y + u); ctx.stroke();
-  ctx.fillStyle = '#9a978d';
-  ctx.font = `500 ${u * 1.05}px ${FONT}`;
-  ctx.fillText(`${room ? `${[...room.path.slice(1), room.name].join(' · ')}  ·  ` : ''}Generated ${new Date().toLocaleString()}`, M, y + u * 3);
+  text(`Made ${new Date().toLocaleString(undefined, { dateStyle: 'long', timeStyle: 'short' })}`, M, H - M * 0.6 - 4, 500, 15, SOFT);
   return canvas;
 }
 

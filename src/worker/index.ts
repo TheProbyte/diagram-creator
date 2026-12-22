@@ -548,10 +548,11 @@ route('DELETE', '/api/rooms/:id/snapshots/:sid', async (req, env, p) => {
   return json({ ok: true });
 });
 
+// (an empty diagram has no picture of its own: it shows the room as it is now)
 route('GET', '/api/diagrams', async (req, env) => {
   const user = await requireUser(req, env);
   const rows = await env.DB.prepare(
-    `SELECT id, owner_id, name, location_id, '' AS event_json, '' AS doc_json, event_date, json_extract(event_json, '$.weekday') AS weekday, version, created_at, updated_at, thumb_version, share_token
+    `SELECT id, owner_id, name, location_id, '' AS event_json, '' AS doc_json, event_date, json_extract(event_json, '$.weekday') AS weekday, version, created_at, updated_at, CASE WHEN json_array_length(doc_json, '$.items') = 0 THEN 0 ELSE thumb_version END AS thumb_version, share_token
      FROM diagrams WHERE owner_id = ? AND deleted_at IS NULL ORDER BY updated_at DESC`,
   ).bind(user.id).all<DiagramRow>();
   return json({ diagrams: rows.results.map(summary) });
@@ -852,7 +853,7 @@ route('GET', '/api/trash', async (req, env) => {
   const user = await requireUser(req, env);
   await env.DB.prepare(`DELETE FROM diagrams WHERE deleted_at IS NOT NULL AND deleted_at < ?`).bind(now() - TRASH_MS).run();
   const rows = await env.DB.prepare(
-    `SELECT id, owner_id, name, location_id, '' AS event_json, '' AS doc_json, event_date, json_extract(event_json, '$.weekday') AS weekday, version, created_at, updated_at, thumb_version, share_token, deleted_at
+    `SELECT id, owner_id, name, location_id, '' AS event_json, '' AS doc_json, event_date, json_extract(event_json, '$.weekday') AS weekday, version, created_at, updated_at, CASE WHEN json_array_length(doc_json, '$.items') = 0 THEN 0 ELSE thumb_version END AS thumb_version, share_token, deleted_at
      FROM diagrams WHERE owner_id = ? AND deleted_at IS NOT NULL ORDER BY deleted_at DESC`,
   ).bind(user.id).all<DiagramRow & { deleted_at: number }>();
   return json({ diagrams: rows.results.map((r) => ({ ...summary(r), deletedAt: r.deleted_at, expiresAt: r.deleted_at + TRASH_MS })) });

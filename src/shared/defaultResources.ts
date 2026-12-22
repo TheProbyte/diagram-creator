@@ -168,7 +168,6 @@ const ROOM_FURNITURE: Record<string, Furniture> = {
   'milburn-out-sm-lawn': { ...STANDARD, ...canopies, ...cornhole },
   'milburn-out-wc-lawn': { ...tanChair, ...tables, ...roundSets(tanChair.chair), ...bistro, ...podium, ...patioCouch('#d13d3d'), ...metalSet, ...canopies },
   'milburn-out-lobby-lawn': LOBBY_PATIO_LAWN,
-  'milburn-out-patio-lobby': { ...LOBBY_PATIO_LAWN, ...tanChair, ...patioCouch('#d13d3d') },
   'milburn-out-origin-lawn': { ...outdoorChair, ...tables, ...canopies },
   // The campus map has no furniture list of its own; use the fullest outdoor one.
   'milburn-out-campus': LOBBY_PATIO_LAWN,

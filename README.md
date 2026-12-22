@@ -168,6 +168,15 @@ manager marks it as a restricted area.
 Opening a room (`/new/<room id>`) saves nothing. It becomes one of someone's
 diagrams the first time they change something.
 
+## The setup sheet
+
+`src/client/editor/sheet.ts` draws the downloaded picture: event name, four fact boxes, the room,
+then furniture and notes (beside the room when the map is tall). It stays under 16 million pixels,
+because phones can't make bigger pictures.
+
+Room pictures come from `scripts/build-maps.mjs`, which also draws the tables that are always in
+the room (`src/shared/builtins.ts`). Run it, then `upload-maps.mjs`, if those tables change.
+
 ## Selecting several
 
 On a diagram: drag a box, Shift+click, or **Select more** (phones) / **Select several** (menus),
