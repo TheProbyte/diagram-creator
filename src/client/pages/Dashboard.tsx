@@ -126,6 +126,7 @@ export function Dashboard({ user, onSignOut }: { user: User; onSignOut: () => vo
           <PickMark picking={picking} id={d.id} name={d.name} />
           {d.thumbVersion > 0 ? <img src={`/api/diagrams/${d.id}/thumb?v=${d.thumbVersion}`} alt="" loading="lazy" />
             : thumbs[d.locationId]?.thumbUrl ? <img src={thumbs[d.locationId].thumbUrl!} alt="" loading="lazy" /> : <Icon name="map" size={32} />}
+          {d.oldMap && <span className="map-chip" title="This room's map has changed. Open the diagram to move it to the new one."><Icon name="map" size={14} /> New room map</span>}
           {d.weekday != null && <span className="day weekly" title={`Every ${WEEKDAYS[d.weekday]}`}><small>Every</small><b>{WEEKDAYS[d.weekday].slice(0, 3)}</b></span>}
           {day && d.weekday == null && (
             <span className={`day ${d.eventDate! < today() ? 'past' : ''}`} title={day.toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })}>

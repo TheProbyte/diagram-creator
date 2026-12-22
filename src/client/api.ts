@@ -77,6 +77,8 @@ export const api = {
   setups: () => call<{ setups: SetupSummary[] }>('GET', '/api/setups'),
   setup: (id: string) => call<{ name: string; locationId: string; event: EventInfo; doc: DiagramDoc }>('GET', `/api/setups/${id}`),
   saveSetup: (d: { diagramId: string; name: string; replace?: boolean }) => call<{ setup: SetupSummary }>('POST', '/api/setups', d),
+  moveSetup: (id: string, doc: DiagramDoc) => call('PUT', `/api/setups/${id}/doc`, { doc }),
+  saveSetupThumb: (id: string, blob: Blob) => call('PUT', `/api/setups/${id}/thumb`, undefined, blob, 'image/jpeg'),
   renameSetup: (id: string, name: string) => call('PATCH', `/api/setups/${id}`, { name }),
   deleteSetup: (id: string) => call('DELETE', `/api/setups/${id}`),
 

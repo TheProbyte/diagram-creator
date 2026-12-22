@@ -86,6 +86,8 @@ export interface RestrictedZone {
 }
 
 export interface MapConfig {
+  /** Changes whenever the picture does. */
+  rev: string;
   /** URL of the display image (may be downscaled from the original). */
   imageUrl: string | null;
   thumbUrl: string | null;
@@ -182,6 +184,18 @@ export interface DiagramDoc {
   /** Original map width when last saved; if a manager replaces the map with a
    *  different resolution, positions are rescaled on open. */
   mapW?: number;
+  /** The map it was last arranged on. When the room's map is different, opening the diagram offers to move it over. */
+  map?: MapRef;
+}
+
+/** One version of a room's map. Its picture is kept after the room gets a new one. */
+export interface MapRef {
+  rev: string;
+  url: string | null;
+  w: number;
+  h: number;
+  ppf: number;
+  crop: Rect;
 }
 
 export interface DiagramSummary {
@@ -197,6 +211,8 @@ export interface DiagramSummary {
   thumbVersion: number;
   /** There is a link other people can open. */
   shared?: boolean;
+  /** The room's map has changed since this was arranged. */
+  oldMap?: boolean;
 }
 
 /** A starting point a manager saved for a room. */
@@ -212,6 +228,8 @@ export interface ShareInfo { token: string | null; copies: boolean }
 
 /** What someone sees who opens a share link. */
 export interface SharedDiagram {
+  /** The room's map has changed since this was arranged. */
+  oldMap?: boolean;
   name: string;
   event: EventInfo;
   doc: DiagramDoc;

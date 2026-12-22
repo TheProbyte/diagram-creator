@@ -22,7 +22,7 @@ export function loadImage(url: string): Promise<HTMLImageElement> {
   return p;
 }
 
-interface SceneInput {
+export interface SceneInput {
   items: DiagramItem[];
   lookup: ResourceLookup;
   ppf: number;
@@ -31,7 +31,7 @@ interface SceneInput {
 }
 
 /** Draw the cropped map and items so that the crop fills (w × h) at (x, y). */
-function drawScene(ctx: CanvasRenderingContext2D, s: SceneInput, x: number, y: number, w: number, h: number, zoom = 1) {
+export function drawScene(ctx: CanvasRenderingContext2D, s: SceneInput, x: number, y: number, w: number, h: number, zoom = 1) {
   const c = s.map.crop;
   const k = w / c.w;
   ctx.save();

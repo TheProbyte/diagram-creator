@@ -80,6 +80,7 @@ export function SharedPage({ token, user, onSignedIn }: { token: string; user: U
       <div className="shared-body">
         <SharedRoom d={d} image={image} />
         <aside className="shared-info">
+          {d.oldMap && <p className="map-note"><Icon name="map" size={18} /> <span>This room's map changed after this was arranged. {d.ownId ? 'Open it to move it to the new map.' : `Ask ${d.from} to open it and check it.`}</span></p>}
           <Details d={d} where={room ? `${room.campusName.replace(' Campus', '')} · ${roomLabel(d.room.locationId)}` : ''} />
         </aside>
       </div>

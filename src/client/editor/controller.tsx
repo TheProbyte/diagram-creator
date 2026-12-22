@@ -1,6 +1,8 @@
 // Actions that need the server, dialogs or the canvas engine (manager tools,
 // event details, text editing). Keeps Sidebar/Toolbar components simple.
-import type { ResourceDef, ShapeItem } from '../../shared/types';
+import { compareMaps } from './mapChange';
+import { mapRef, type MapMove } from '../../shared/mapVersion';
+import type { Rect, ResourceDef, ShapeItem } from '../../shared/types';
 import { itemPieces, polyAABB } from '../../shared/geometry';
 import type { RowLayout } from '../../shared/rows';
 import { api } from '../api';
@@ -56,16 +58,21 @@ export class EditorController {
     return true;
   }
 
-  private async reloadRoom() {
+  private async reloadRoom(move?: MapMove) {
     const room = await api.room(this.store.room.locationId);
-    const oldUrl = this.store.map.imageUrl;
-    this.store.setRoom(room);
+    const old = this.store.map, oldUrl = old.imageUrl;
+    if (!move && oldUrl && room.map.imageUrl && old.rev !== room.map.rev) {
+      const [a, b] = await Promise.all([loadImage(oldUrl), loadImage(room.map.imageUrl)]).catch(() => [null, null]);
+      const fit = a && b && await compareMaps(mapRef(old), a, room.map, b).catch(() => null);
+      if (fit && fit.sure) move = fit.move;
+    }
+    this.store.setRoom(room, move);
     if (room.map.imageUrl !== oldUrl) {
       const img = room.map.imageUrl ? await loadImage(room.map.imageUrl).catch(() => null) : null;
       this.hooks.setImage(img);
     }
     this.engine?.invalidate();
-    return room;
+    return { room, move };
   }
 
   private fail(e: unknown) {
@@ -309,36 +316,44 @@ export class EditorController {
       const url = URL.createObjectURL(file);
       const img = await loadImage(url);
       const w = img.naturalWidth, h = img.naturalHeight;
-      const toBlob = (max: number, q: number) => {
-        const k = Math.min(1, max / Math.max(w, h));
+      // Nearly always it is the same drawing with something changed. Find where the old one fits in it,
+      // so the scale, the working area and everyone's furniture can come along.
+      const m = s.map, was = m.imageUrl ? await loadImage(m.imageUrl).catch(() => null) : null;
+      const full = { x: 0, y: 0, w, h };
+      const fit = was && await compareMaps(mapRef(m), was, { ...m, imgW: w, imgH: h, pxPerFoot: (m.pxPerFoot * w) / m.imgW, crop: full }, img).catch(() => null);
+      const move = fit?.sure ? fit.move : undefined;
+      const area = (r: Rect): Rect => {
+        const { k, dx, dy } = move!, x = Math.max(0, r.x * k + dx), y = Math.max(0, r.y * k + dy);
+        return { x, y, w: Math.min(w, (r.x + r.w) * k + dx) - x, h: Math.min(h, (r.y + r.h) * k + dy) - y };
+      };
+      const crop = move ? area(m.crop) : full;
+      const toBlob = (max: number, q: number, c0: Rect) => {
+        const k = Math.min(1, max / Math.max(c0.w, c0.h));
         const c = document.createElement('canvas');
-        c.width = Math.round(w * k);
-        c.height = Math.round(h * k);
+        c.width = Math.round(c0.w * k);
+        c.height = Math.round(c0.h * k);
         const ctx = c.getContext('2d')!;
         ctx.imageSmoothingQuality = 'high';
-        ctx.drawImage(img, 0, 0, c.width, c.height);
+        ctx.drawImage(img, -c0.x * k, -c0.y * k, w * k, h * k);
         return new Promise<Blob>((r, j) => c.toBlob((b) => (b ? r(b) : j(new Error('Could not process the image.'))), 'image/webp', q));
       };
-      const [display, thumb] = await Promise.all([toBlob(6000, 0.92), toBlob(640, 0.8)]);
+      const [display, thumb] = await Promise.all([toBlob(6000, 0.92, full), toBlob(640, 0.8, crop)]);
       URL.revokeObjectURL(url);
       const form = new FormData();
       form.append('display', display, 'map.webp');
       form.append('thumb', thumb, 'thumb.webp');
       form.append('imgW', String(w));
       form.append('imgH', String(h));
-      const oldW = s.map.imgW;
       await api.uploadMap(s.room.locationId, form);
-      const room = await this.reloadRoom();
-      if (oldW && room.map.imgW !== oldW) {
-        // keep this diagram's furniture on the same spots
-        const k = room.map.imgW / oldW;
-        s.items = s.items.map((i) => ({ ...i, x: i.x * k, y: i.y * k }));
-        s.markDirty();
-      }
-      if (s.mapDraft) s.mapDraft = { ...s.mapDraft, pxPerFoot: room.map.pxPerFoot, calibrated: room.map.calibrated, crop: { ...room.map.crop } };
+      if (move) await api.saveMap(s.room.locationId, {
+        pxPerFoot: m.pxPerFoot * move.k, calibrated: m.calibrated, crop,
+        zones: m.zones.map((z) => ({ ...z, x: z.x * move.k + move.dx, y: z.y * move.k + move.dy, w: z.w * move.k, h: z.h * move.k })),
+      });
+      const { room } = await this.reloadRoom(move);
+      if (s.mapDraft) s.mapDraft = { ...s.mapDraft, pxPerFoot: room.map.pxPerFoot, calibrated: room.map.calibrated, crop: { ...room.map.crop }, zones: room.map.zones.map((z) => ({ ...z })) };
       this.engine?.refit();
       s.emit();
-      await alertDialog({ title: 'Image replaced', message: 'Please check the scale (use "Measure a known distance") and the working area, then save.' });
+      await alertDialog({ title: 'Image replaced', message: (move ? 'It lines up with the old map, so the scale, working area and restricted areas came along. Please take a quick look.' : 'This one looks quite different from the old map. Please check the scale (use "Measure a known distance") and the working area, then save.') + ' Anyone with a diagram in this room will be asked to move it to the new map the next time they open it.' });
     } catch (e) { this.fail(e); }
   }
 
@@ -346,8 +361,13 @@ export class EditorController {
     const ok = await confirmDialog({ title: 'Use the original image?', message: 'The uploaded image will no longer be used for this room.', confirm: 'Use original' });
     if (!ok) return;
     try {
+      const zones = this.store.map.zones;
       await api.revertMap(this.store.room.locationId);
-      await this.reloadRoom();
+      const { room, move } = await this.reloadRoom();
+      if (zones.length && move) { // the restricted areas were drawn on the other picture
+        await api.saveMap(room.locationId, { ...room.map, zones: zones.map((z) => ({ ...z, x: z.x * move.k + move.dx, y: z.y * move.k + move.dy, w: z.w * move.k, h: z.h * move.k })) });
+        await this.reloadRoom();
+      }
       this.exitMapEdit();
     } catch (e) { this.fail(e); }
   }

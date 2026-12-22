@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import type { Diagram, RoomData, SetupSummary, TextItem, User } from '../../shared/types';
 import { emptyEvent } from '../../shared/types';
 import { hasChairs, isBuiltIn, isFixed, tableId } from '../../shared/builtins';
+import { isOnOldMap } from '../../shared/mapVersion';
 import { blankName, roomLabel } from '../../shared/locations';
 import { api, ApiError } from '../api';
 import { navigate, setNavigationGuard } from '../router';
@@ -17,6 +18,7 @@ import { CanvasEngine, type EngineCallbacks } from './engine';
 import { EditorController } from './controller';
 import { EventDialog, ExportFlow } from './ExportFlow';
 import { loadImage, renderThumb, resourceSummary } from './sheet';
+import { NewMap } from './NewMap';
 import { Sidebar } from './Sidebar';
 import { FloatingToolbar, arrangeMenu } from './FloatingToolbar';
 import { FillPanel, SpaceBar } from './FillPanel';
@@ -27,7 +29,7 @@ import { FONT, measureText } from './render';
 /** Opens a saved diagram (`id`), or a new one for a room (`newRoom`, blank or from a ready-made `setup`) that isn't saved until something changes. */
 export function EditorPage({ id, newRoom, setup, user }: { id?: string; newRoom?: string; setup?: string; user: User }) {
   const created = useRef<string | null>(null); // our own new diagram, once it has been saved
-  const [state, setState] = useState<{ key: string; diagram: Diagram; room: RoomData; image: HTMLImageElement | null } | { error: string } | null>(null);
+  const [state, setState] = useState<{ key: string; diagram: Diagram; room: RoomData; image: HTMLImageElement | null; oldMap?: boolean; check?: string[] } | { error: string } | null>(null);
   const [offer, setOffer] = useState<SetupSummary[]>([]); // ready-made setups for the empty room that was opened
   useEffect(() => {
     if (id && id === created.current) return; // the blank diagram just got its own address; keep going
@@ -50,7 +52,7 @@ export function EditorPage({ id, newRoom, setup, user }: { id?: string; newRoom?
         const image = room.map.imageUrl ? await loadImage(room.map.imageUrl).catch(() => null) : null;
         await document.fonts?.load(`700 16px ${FONT}`).catch(() => {});
         const start = await offers;
-        if (alive) { setOffer(start); setState({ key: id ?? `${newRoom} ${setup ?? ''}`, diagram, room, image }); }
+        if (alive) { setOffer(start); setState({ key: id ?? `${newRoom} ${setup ?? ''}`, diagram, room, image, oldMap: isOnOldMap(diagram.doc, room.map) }); }
       } catch (e) {
         if (alive) setState({ error: e instanceof Error ? e.message : 'Could not open this diagram.' });
       }
@@ -65,8 +67,10 @@ export function EditorPage({ id, newRoom, setup, user }: { id?: string; newRoom?
       <button className="btn btn-primary" onClick={() => navigate('/')}>Back to My Diagrams</button>
     </div>
   );
+  if (state.oldMap) return <NewMap diagram={state.diagram} room={state.room} image={state.image} user={user} setup={id ? undefined : setup}
+    onDone={(diagram, check) => setState({ ...state, diagram, check, oldMap: false })} />;
   return <>
-    <EditorView key={state.key} diagram={state.diagram} room={state.room} image={state.image} user={user}
+    <EditorView key={state.key} check={state.check} diagram={state.diagram} room={state.room} image={state.image} user={user}
       onCreated={(newId) => { created.current = newId; navigate(`/d/${newId}`, true); }} />
     {offer.length > 0 && <StartWith setups={offer} roomPicture={state.room.map.thumbUrl} locationId={state.diagram.locationId} onClose={() => setOffer([])} />}
   </>;
@@ -76,7 +80,7 @@ function useStore(store: EditorStore) {
   return useSyncExternalStore(store.subscribe, store.getRev);
 }
 
-function EditorView({ diagram, room, image: initialImage, user, onCreated }: { diagram: Diagram; room: RoomData; image: HTMLImageElement | null; user: User; onCreated: (id: string) => void }) {
+function EditorView({ diagram, room, image: initialImage, user, check, onCreated }: { check?: string[]; diagram: Diagram; room: RoomData; image: HTMLImageElement | null; user: User; onCreated: (id: string) => void }) {
   const isManager = user.role === 'manager';
   const store = useMemo(() => new EditorStore({ id: diagram.id, name: diagram.name, event: diagram.event, doc: diagram.doc, version: diagram.version, room }), [diagram, room]);
   useStore(store);
@@ -127,6 +131,7 @@ function EditorView({ diagram, room, image: initialImage, user, onCreated }: { d
     setEngineReady(engine);
     ctl.engine = engine;
     store.onMessage = (m) => toast(m, 'error', 4500);
+    if (check?.length) { store.select(check); store.emit(); } // just moved to a new map, and these need a look
     if (new URLSearchParams(location.search).has('export')) history.replaceState(null, '', location.pathname);
     // test/debug hook, only when explicitly enabled in this browser
     if (localStorage.getItem('np-debug')) (window as any).__np = { store, engine };

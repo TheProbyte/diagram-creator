@@ -5,6 +5,7 @@
 import { ROOMS_BY_ID } from '../shared/locations';
 import { FURNITURE_VERSION, defaultResourcesFor } from '../shared/defaultResources';
 import { countSeats } from '../shared/geometry';
+import { isOnOldMap, mapRef, sameMap } from '../shared/mapVersion';
 import { emptyEvent, type DiagramDoc, type EventInfo, type MapConfig, type Person, type Report, type ResourceDef, type User } from '../shared/types';
 import mapManifest from '../shared/generated/maps.json';
 import mapSettings from '../shared/mapSettings.json';
@@ -20,7 +21,7 @@ export interface Env {
   MANAGER_EMAILS?: string;
 }
 
-type Manifest = Record<string, { w: number; h: number; display: string; thumb: string }>;
+type Manifest = Record<string, { w: number; h: number; rev: string; display: string; thumb: string }>;
 const MAPS = mapManifest as Manifest;
 /** Starting scale and crop for each official map, measured from its own reference sidebar. */
 const MAP_SETTINGS = mapSettings as unknown as Record<string, { pxPerFoot: number; crop: [number, number, number, number] } | undefined>;
@@ -173,6 +174,7 @@ async function logout(req: Request, env: Env): Promise<Response> {
 
 interface StoredConfig {
   imageKey: string | null; // R2 key of a manager-uploaded image
+  imageRev?: string; // fingerprint of that image
   thumbKey: string | null;
   imgW: number;
   imgH: number;
@@ -211,11 +213,11 @@ function resolveConfig(locationId: string, stored: Partial<StoredConfig>): Store
 
 function toMapConfig(locationId: string, c: StoredConfig): MapConfig {
   if (c.imageKey) {
-    return { ...pickMap(c), imageUrl: `/api/files/${c.imageKey}`, thumbUrl: c.thumbKey ? `/api/files/${c.thumbKey}` : `/api/files/${c.imageKey}`, source: 'upload' };
+    return { ...pickMap(c), rev: c.imageRev ?? c.imageKey, imageUrl: `/api/files/${c.imageKey}`, thumbUrl: c.thumbKey ? `/api/files/${c.thumbKey}` : `/api/files/${c.imageKey}`, source: 'upload' };
   }
   const m = staticMap(locationId);
-  if (!m) return { ...pickMap(c), imageUrl: null, thumbUrl: null, source: 'none' };
-  return { ...pickMap(c), imageUrl: m.display, thumbUrl: m.thumb, source: 'static' };
+  if (!m) return { ...pickMap(c), rev: '', imageUrl: null, thumbUrl: null, source: 'none' };
+  return { ...pickMap(c), rev: m.rev, imageUrl: m.display, thumbUrl: m.thumb, source: 'static' };
 }
 
 function pickMap(c: StoredConfig) {
@@ -342,6 +344,13 @@ const summary = (r: DiagramRow) => ({
   updatedAt: r.updated_at, version: r.version, thumbVersion: r.thumb_version, shared: !!r.share_token,
 });
 
+/** The map a room has right now. */
+const currentMap = async (env: Env, locationId: string) => toMapConfig(locationId, (await loadConfig(env, locationId)).config);
+/** Every saved diagram knows its map, even one saved by a page that was open since before we kept track. */
+async function withMap(env: Env, locationId: string, doc: DiagramDoc): Promise<DiagramDoc> {
+  return doc.map ? doc : { ...doc, map: mapRef(await currentMap(env, locationId)) };
+}
+
 const full = (r: DiagramRow) => ({ ...summary(r), ownerId: r.owner_id, event: JSON.parse(r.event_json) as EventInfo, doc: JSON.parse(r.doc_json) as DiagramDoc });
 
 async function ownDiagram(env: Env, user: User, id: string): Promise<DiagramRow> {
@@ -436,6 +445,9 @@ route('POST', '/api/rooms/:id/map-image', async (req, env, p) => {
   const stamp = now();
   const imageKey = `maps/${p.id}/${stamp}.webp`;
   const thumbKey = `maps/${p.id}/${stamp}.thumb.webp`;
+  const print = new Uint8Array(await crypto.subtle.digest('SHA-256', await display.arrayBuffer()));
+  const imageRev = [...print.slice(0, 5)].map((b) => b.toString(16).padStart(2, '0')).join('');
+  // the old picture stays, for diagrams that were made on it
   await env.FILES.put(imageKey, display.stream(), { httpMetadata: { contentType: display.type || 'image/webp' } });
   await env.FILES.put(thumbKey, thumb.stream(), { httpMetadata: { contentType: thumb.type || 'image/webp' } });
   const { config } = await loadConfig(env, p.id);
@@ -443,7 +455,7 @@ route('POST', '/api/rooms/:id/map-image', async (req, env, p) => {
   const ratio = config.imgW > 0 ? imgW / config.imgW : 1;
   const next: StoredConfig = {
     ...config,
-    imageKey, thumbKey, imgW, imgH,
+    imageKey, thumbKey, imageRev, imgW, imgH,
     pxPerFoot: config.pxPerFoot * ratio,
     calibrated: false,
     crop: { x: 0, y: 0, w: imgW, h: imgH },
@@ -552,10 +564,17 @@ route('DELETE', '/api/rooms/:id/snapshots/:sid', async (req, env, p) => {
 route('GET', '/api/diagrams', async (req, env) => {
   const user = await requireUser(req, env);
   const rows = await env.DB.prepare(
-    `SELECT id, owner_id, name, location_id, '' AS event_json, '' AS doc_json, event_date, json_extract(event_json, '$.weekday') AS weekday, version, created_at, updated_at, CASE WHEN json_array_length(doc_json, '$.items') = 0 THEN 0 ELSE thumb_version END AS thumb_version, share_token
+    `SELECT id, owner_id, name, location_id, '' AS event_json, '' AS doc_json, event_date, json_extract(event_json, '$.weekday') AS weekday, version, created_at, updated_at, CASE WHEN json_array_length(doc_json, '$.items') = 0 THEN 0 ELSE thumb_version END AS thumb_version, share_token,
+            json_array_length(doc_json, '$.items') AS things, json_extract(doc_json, '$.map.rev') AS rev, json_extract(doc_json, '$.map.w') AS w, json_extract(doc_json, '$.map.ppf') AS ppf
      FROM diagrams WHERE owner_id = ? AND deleted_at IS NULL ORDER BY updated_at DESC`,
-  ).bind(user.id).all<DiagramRow>();
-  return json({ diagrams: rows.results.map(summary) });
+  ).bind(user.id).all<DiagramRow & { things: number; rev: string | null; w: number; ppf: number }>();
+  const { results: configs } = await env.DB.prepare(`SELECT location_id, config_json FROM room_configs`).all<{ location_id: string; config_json: string }>();
+  const maps = new Map(configs.map((c) => [c.location_id, toMapConfig(c.location_id, resolveConfig(c.location_id, JSON.parse(c.config_json)))]));
+  const old = (r: (typeof rows.results)[number]) => {
+    const m = maps.get(r.location_id);
+    return r.things > 0 && !!r.rev && !!m && !sameMap({ rev: r.rev, w: r.w, ppf: r.ppf }, m);
+  };
+  return json({ diagrams: rows.results.map((r) => ({ ...summary(r), oldMap: old(r) })) });
 });
 
 // ---- people (managers only)
@@ -645,7 +664,7 @@ route('POST', '/api/diagrams', async (req, env) => {
   const room = requireRoom(b.locationId);
   const id = newId();
   const t = now();
-  const doc: DiagramDoc = b.doc ?? { items: [], resourceSnapshots: {} };
+  const doc = await withMap(env, b.locationId, b.doc ?? { items: [], resourceSnapshots: {} });
   const name = cleanName(b.name, `${room.name} setup`);
   await env.DB.prepare(
     `INSERT INTO diagrams (id, owner_id, name, location_id, event_json, doc_json, event_date, version, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
@@ -670,7 +689,7 @@ route('PUT', '/api/diagrams/:id', async (req, env, p) => {
   if (!Array.isArray(b.doc?.items)) throw new HttpError(400, 'Invalid diagram.');
   const res = await env.DB.prepare(
     `UPDATE diagrams SET name = ?, event_json = ?, doc_json = ?, event_date = ?, version = version + 1, updated_at = ? WHERE id = ? AND owner_id = ? AND version = ? AND deleted_at IS NULL RETURNING version, updated_at`,
-  ).bind(cleanName(b.name, cur.name), JSON.stringify(b.event), JSON.stringify(b.doc), b.event?.eventDate || null, now(), p.id, user.id, cur.version).first<{ version: number; updated_at: number }>();
+  ).bind(cleanName(b.name, cur.name), JSON.stringify(b.event), JSON.stringify(await withMap(env, cur.location_id, b.doc)), b.event?.eventDate || null, now(), p.id, user.id, cur.version).first<{ version: number; updated_at: number }>();
   if (!res) throw new HttpError(409, 'This diagram was changed somewhere else (another tab or device).');
   return json({ version: res.version, updatedAt: res.updated_at });
 });
@@ -747,11 +766,11 @@ route('GET', '/api/shared/:token', async (req, env, p) => {
   const mine = user && await env.DB.prepare(`SELECT id FROM diagrams WHERE owner_id = ? AND copied_from = ? AND deleted_at IS NULL ORDER BY updated_at DESC LIMIT 1`).bind(user.id, d.id).first<{ id: string }>();
   return json({
     name: d.name, event: { ...emptyEvent(), ...JSON.parse(d.event_json) }, doc: JSON.parse(d.doc_json), version: d.version, updatedAt: d.updated_at,
-    from: d.owner_name, copies: !!d.share_copies,
+    from: d.owner_name, copies: !!d.share_copies, oldMap: isOnOldMap(JSON.parse(d.doc_json), room.map),
     // whoever made it can go straight to the real one; anyone else to the copy they already have
     ownId: user?.id === d.owner_id ? d.id : null, myCopy: mine?.id ?? null,
     // no manager-only areas, and a picture address that works without signing in
-    room: { ...room, map: { ...room.map, zones: [], thumbUrl: null, imageUrl: room.map.imageUrl && `/api/shared/${p.token}/map?v=${room.configVersion}-${room.map.imageUrl.split('?v=')[1] ?? ''}` } },
+    room: { ...room, map: { ...room.map, zones: [], thumbUrl: null, imageUrl: room.map.imageUrl && `/api/shared/${p.token}/map?v=${room.configVersion}-${room.map.imageUrl.split('/').pop()}` } },
   });
 });
 
@@ -838,6 +857,25 @@ route('DELETE', '/api/setups/:id', async (req, env, p) => {
 });
 
 const jpeg = (b: ArrayBuffer | number[]) => new Response(new Uint8Array(b as ArrayBuffer), { headers: { 'content-type': 'image/jpeg', 'cache-control': 'private, max-age=31536000, immutable' } });
+
+/** A manager moved this setup to the room's new map. */
+route('PUT', '/api/setups/:id/doc', async (req, env, p) => {
+  requireManager(await requireUser(req, env));
+  const text = await req.text();
+  if (text.length > MAX_DOC_BYTES) throw new HttpError(413, 'This setup is too large to save.');
+  const { doc } = JSON.parse(text) as { doc?: DiagramDoc };
+  if (!Array.isArray(doc?.items) || !doc.items.length || !doc.map) throw new HttpError(400, 'Invalid setup.');
+  delete doc.tapes;
+  if (!(await env.DB.prepare(`UPDATE setups SET doc_json = ?, updated_at = ? WHERE id = ? RETURNING id`).bind(JSON.stringify(doc), now(), p.id).first())) throw new HttpError(404, 'That ready-made setup was removed.');
+  return json({ ok: true });
+});
+route('PUT', '/api/setups/:id/thumb', async (req, env, p) => {
+  requireManager(await requireUser(req, env));
+  const buf = await req.arrayBuffer();
+  if (buf.byteLength > 400_000) throw new HttpError(413, 'Thumbnail too large.');
+  await env.DB.prepare(`UPDATE setups SET thumb = ?, updated_at = ? WHERE id = ?`).bind(buf, now(), p.id).run();
+  return json({ ok: true });
+});
 
 route('GET', '/api/setups/:id/thumb', async (req, env, p) => {
   await requireUser(req, env);

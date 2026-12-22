@@ -177,6 +177,20 @@ because phones can't make bigger pictures.
 Room pictures come from `scripts/build-maps.mjs`, which also draws the tables that are always in
 the room (`src/shared/builtins.ts`). Run it, then `upload-maps.mjs`, if those tables change.
 
+## When a room's map changes
+
+Every saved diagram remembers the map it was arranged on (`doc.map`, see `src/shared/mapVersion.ts`). If the
+room's picture or scale is different the next time it is opened, `editor/NewMap.tsx` shows both maps and moves
+the diagram over. Nothing can be edited or downloaded from the editor on an old map. `editor/mapChange.ts`
+lines the two pictures up (also when the new one is another size or has more around it) and finds what changed.
+
+- To change an official map: replace the PNG in `maps/`, then `node scripts/build-maps.mjs`,
+  `node scripts/upload-maps.mjs` and deploy, in that order. Picture addresses hold a fingerprint, so the old
+  picture stays for older diagrams. Don't delete old files from R2.
+- When a manager uploads a picture on the site, the scale, working area and restricted areas come along if it
+  lines up with the old one.
+- A manager who opens an out-of-date ready-made setup and moves it does so for everyone.
+
 ## Selecting several
 
 On a diagram: drag a box, Shift+click, or **Select more** (phones) / **Select several** (menus),

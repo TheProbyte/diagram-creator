@@ -1,6 +1,7 @@
 // Editor state. Plain TypeScript (no framework) so the canvas can read and
 // update it during drags without re-rendering React. React panels subscribe
 // to `rev`, which only changes on committed edits — never per mouse move.
+import { mapRef, moveItems, moveTapes, sameMap, type MapMove } from '../../shared/mapVersion';
 import { builtInDef, builtInsFor, chairsPerTable, hasChairs, isBuiltIn, isFixed, pushInside, tableId, takesChairs, withBuiltIns, withChairs, type BuiltIns } from '../../shared/builtins';
 import { blankName, isBlankName } from '../../shared/locations';
 import { emptyEvent } from '../../shared/types';
@@ -107,14 +108,9 @@ export class EditorStore {
     // A manager replaced this room's map with a different resolution: keep items on the same spots.
     const mapW = init.doc.mapW;
     if (mapW && init.room.map.imgW && mapW !== init.room.map.imgW) {
-      const k = init.room.map.imgW / mapW;
-      items = items.map((it) => {
-        const s = { ...it, x: it.x * k, y: it.y * k };
-        if (s.type === 'shape') return { ...s, width: s.width * k, height: s.height * k, cornerRadius: s.cornerRadius * k, ...(s.bendX != null ? { bendX: s.bendX * k, bendY: (s.bendY ?? 0) * k } : {}) };
-        if (s.type === 'text') return { ...s, fontSize: s.fontSize * k };
-        return s;
-      });
-      tapes = tapes.map((t) => ({ ...t, a: { x: t.a.x * k, y: t.a.y * k }, b: { x: t.b.x * k, y: t.b.y * k } }));
+      const move = { k: init.room.map.imgW / mapW, dx: 0, dy: 0 };
+      items = moveItems(items, move);
+      tapes = moveTapes(tapes, move);
     }
     this.builtIns = builtInsFor(init.room.locationId, init.room.map);
     this.items = this.builtIns ? this.onFloor(withBuiltIns(items, this.builtIns, init.room.map.pxPerFoot)) : items;
@@ -142,8 +138,20 @@ export class EditorStore {
     if (!this._resById) this._resById = new Map(this.room.resources.map((r) => [r.id, r]));
     return this._resById;
   }
-  setRoom(room: RoomData) {
+  /** `move`: how the old map picture lines up with the new one, if the picture was replaced. */
+  setRoom(room: RoomData, move?: MapMove) {
+    const was = this.room.map;
     this.room = room;
+    if (!move && was.imgW && room.map.imgW && was.imgW !== room.map.imgW) move = { k: room.map.imgW / was.imgW, dx: 0, dy: 0 };
+    if (move) {
+      // keep the furniture on the same spots
+      this.items = moveItems(this.items, move);
+      this.tapes = moveTapes(this.tapes, move);
+      this.past = [];
+      this.future = [];
+    }
+    // this diagram has now been seen on the new map
+    if (this.diagramId && !sameMap(mapRef(was), room.map)) this.markDirty();
     this.builtIns = builtInsFor(room.locationId, room.map);
     this._resById = null;
     this.recomputeConflicts();
@@ -769,7 +777,7 @@ export class EditorStore {
       const d = this.resourceById.get(id) ?? this.lookup(id);
       if (d) snaps[id] = d;
     }
-    return { items: this.items, resourceSnapshots: snaps, tapes: this.tapes.length ? this.tapes : undefined, roomConfigVersion: this.room.configVersion, mapW: this.map.imgW || undefined };
+    return { items: this.items, resourceSnapshots: snaps, tapes: this.tapes.length ? this.tapes : undefined, roomConfigVersion: this.room.configVersion, mapW: this.map.imgW || undefined, map: mapRef(this.map) };
   }
 }
 

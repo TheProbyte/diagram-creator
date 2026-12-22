@@ -1,10 +1,9 @@
 // Uploads the optimized map images (public/maps, made by build-maps.mjs) to the
-// R2 bucket. Only files that changed since the last upload are sent.
+// R2 bucket. Only new versions are sent, and older ones are kept for diagrams made on them.
 //   node scripts/upload-maps.mjs            (production bucket)
 //   node scripts/upload-maps.mjs --local    (local dev bucket)
 import fs from 'node:fs';
 import path from 'node:path';
-import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 
@@ -15,13 +14,12 @@ const stateFile = path.join(root, '.wrangler', `maps-uploaded${local ? '-local' 
 const BUCKET = 'northpointe-room-setups';
 fs.mkdirSync(path.dirname(stateFile), { recursive: true });
 const state = fs.existsSync(stateFile) ? JSON.parse(fs.readFileSync(stateFile, 'utf8')) : {};
-const files = fs.existsSync(dir) ? fs.readdirSync(dir).filter((f) => f.endsWith('.webp')) : [];
+const manifest = JSON.parse(fs.readFileSync(path.join(root, 'src', 'shared', 'generated', 'maps.json'), 'utf8'));
+// "wc.1a2b3c4d5e.webp" is stored from "wc.webp"
+const files = Object.values(manifest).flatMap((m) => [m.display, m.thumb]).map((url) => url.replace('/maps/', ''));
 const run = promisify(execFile);
 let sent = 0;
-const queue = files
-  .map((f) => ({ f, p: path.join(dir, f) }))
-  .map((x) => ({ ...x, hash: crypto.createHash('md5').update(fs.readFileSync(x.p)).digest('hex') }))
-  .filter((x) => state[x.f] !== x.hash);
+const queue = files.filter((f) => !state[f]).map((f) => ({ f, hash: f.split('.').at(-2), p: path.join(dir, f.replace(/\.[0-9a-f]{10}\.webp$/, '.webp')) }));
 const total = queue.length;
 async function worker() {
   for (let x = queue.shift(); x; x = queue.shift()) {
