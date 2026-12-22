@@ -23,7 +23,7 @@ type Handle =
 
 type Interaction =
   | { kind: 'none' }
-  | { kind: 'pending'; sx: number; sy: number; hitId: string | null; shift: boolean; toggleOff?: string[]; lockedId?: string; touch: boolean; pointerType: string; longPress?: number }
+  | { kind: 'pending'; sx: number; sy: number; hitId: string | null; shift: boolean; toggleOff?: string[]; lockedId?: string; nearId?: string; touch: boolean; pointerType: string; longPress?: number }
   | { kind: 'move'; startW: { x: number; y: number }; orig: Map<string, DiagramItem>; box: AABB; others: AABB[]; memo: SnapMemo; frame: Frame | null; last?: { x: number; y: number }; before?: string[] }
   | { kind: 'marquee'; sx: number; sy: number; ex: number; ey: number; add: boolean; base: string[] }
   | { kind: 'pan'; sx: number; sy: number; ox: number; oy: number }
@@ -295,6 +295,19 @@ export class CanvasEngine {
     return p;
   }
 
+  /** The closest item within a fingertip of this point. Whole-room views make a chair only a few pixels wide. */
+  private nearItem(sx: number, sy: number): string | null {
+    let best: string | null = null, bestD = 18;
+    for (const it of this.store.liveItems) {
+      if (it.locked) continue;
+      const b = polyAABB(this.polys(it));
+      const a = this.toScreen(b.minX, b.minY), z = this.toScreen(b.maxX, b.maxY);
+      const d = Math.hypot(Math.max(a.x - sx, 0, sx - z.x), Math.max(a.y - sy, 0, sy - z.y));
+      if (d < bestD) { best = it.id; bestD = d; }
+    }
+    return best;
+  }
+
   private hitItem(sx: number, sy: number): string | null {
     const w = this.toWorld(sx, sy);
     const tol = 4 / this.scale;
@@ -437,10 +450,13 @@ export class CanvasEngine {
     }
 
     // Locked items act like part of the floor: a click selects them, a drag starts a selection box.
-    const under = this.hitItem(p.x, p.y);
+    let under = this.hitItem(p.x, p.y);
+    // a near miss with a finger still counts: a tap selects it, a drag moves it only if it was already selected
+    const near = touch && !under && s.mode === 'normal' ? this.nearItem(p.x, p.y) : null;
+    if (near && s.selection.includes(near)) under = near;
     const lockedId = under && s.itemById(under)?.locked ? under : undefined;
     const hitId = lockedId ? null : under;
-    this.it = { kind: 'pending', sx: p.x, sy: p.y, hitId, lockedId, shift: e.shiftKey, touch, pointerType: e.pointerType };
+    this.it = { kind: 'pending', sx: p.x, sy: p.y, hitId, lockedId, nearId: near ?? undefined, shift: e.shiftKey, touch, pointerType: e.pointerType };
     if (hitId) {
       const selected = s.selection.includes(hitId);
       if (e.shiftKey && s.mode === 'normal') {
@@ -555,7 +571,7 @@ export class CanvasEngine {
         if (it.longPress) clearTimeout(it.longPress);
         if (it.toggleOff) s.select(s.selection.filter((id) => !it.toggleOff!.includes(id)));
         else if (it.lockedId && !it.shift && s.mode === 'normal') s.select([it.lockedId]);
-        else if (!it.hitId && !it.shift && s.mode === 'normal') s.select([]);
+        else if (!it.hitId && !it.shift && s.mode === 'normal') s.select(it.nearId ? [it.nearId] : []);
         else if (it.hitId && !it.shift && s.selection.length > 1 && !s.selectionIsGroup) {
           // click on one item of a multi-selection selects just that item (or its group)
           s.select([it.hitId]);
@@ -1069,9 +1085,31 @@ export class CanvasEngine {
       ctx.strokeRect(x + 0.5, y + 0.5, Math.abs(it.ex - it.sx), Math.abs(it.ey - it.sy));
       ctx.setLineDash([]);
     }
+    this.drawPulse(ctx);
     this.drawRotLabel(ctx);
     this.drawTapes(ctx);
     this.overlayListener?.(this.selectionBox());
+  }
+
+  /** Two soft rings around the selection: "here it is". */
+  pulse() { this.pulseAt = performance.now(); this.schedule(); }
+  private pulseAt = 0;
+  private drawPulse(ctx: CanvasRenderingContext2D) {
+    const f = this.frameNow, t = (performance.now() - this.pulseAt) / 650;
+    if (!f || t >= 2 || reducedMotion()) return;
+    const k = t % 1, grow = 4 + 26 * easeOut(k);
+    const c = this.toScreen(f.cx, f.cy), w = f.w * this.scale + grow * 2, h = f.h * this.scale + grow * 2;
+    ctx.save();
+    ctx.translate(c.x, c.y);
+    ctx.rotate(f.angle * DEG);
+    ctx.globalAlpha = 1 - k;
+    ctx.strokeStyle = '#2f7cf6';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.roundRect(-w / 2, -h / 2, w, h, Math.min(12, grow));
+    ctx.stroke();
+    ctx.restore();
+    this.schedule();
   }
 
   /** Called after every redraw with the selection's box on screen (null = nothing to attach a toolbar to). */

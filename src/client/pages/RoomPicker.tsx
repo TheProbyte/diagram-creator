@@ -75,7 +75,7 @@ export function RoomPicker({ user, onSignOut, at }: { user: User; onSignOut: () 
     <div className="page">
       <AppHeader user={user} onSignOut={onSignOut} />
       <main className="container">
-        <nav className="crumbs" aria-label="Breadcrumb">
+        <nav className={`crumbs ${at ? 'deep' : ''}`} aria-label="Breadcrumb">
           <button className="link" onClick={() => navigate('/')}>My Diagrams</button>
           <Icon name="chevronRight" size={16} />
           <button className="link" onClick={() => navigate('/new')} disabled={!at}>Choose a room</button>
@@ -93,7 +93,7 @@ export function RoomPicker({ user, onSignOut, at }: { user: User; onSignOut: () 
           </div>
           <div className="search-box wide">
             <Icon name="search" size={18} />
-            <input ref={search} className="input" type="search" placeholder="Search all rooms (e.g. G3, Peace, Lobby)" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search rooms" />
+            <input ref={search} className="input" type="search" placeholder="Search rooms, like G3 or Lobby" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search rooms" />
           </div>
         </div>
 

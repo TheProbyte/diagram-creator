@@ -4,10 +4,14 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 're
 import { createRoot } from 'react-dom/client';
 import { Icon } from './Icon';
 import { useFadeOut } from './motion';
+import { SMALL, useSwipeDown } from './touch';
 
 export function Modal({ title, children, onClose, footer, width = 460, className = '' }: { title?: ReactNode; children: ReactNode; onClose: () => void; footer?: ReactNode; width?: number; className?: string }) {
   const ref = useRef<HTMLDivElement>(null);
+  const sheet = useRef<HTMLDivElement>(null);
   useFadeOut(ref);
+  useSwipeDown(sheet, onClose, SMALL);
+  useEffect(clearToasts, []); // on phones they'd sit on top of the buttons
   useEffect(() => {
     const k = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.stopPropagation(); onClose(); } };
     window.addEventListener('keydown', k, true);
@@ -15,7 +19,7 @@ export function Modal({ title, children, onClose, footer, width = 460, className
   }, [onClose]);
   return (
     <div ref={ref} className="modal-backdrop" onPointerDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div className={`modal ${className}`} style={{ maxWidth: width }} role="dialog" aria-modal="true">
+      <div ref={sheet} className={`modal ${className}`} style={{ maxWidth: width }} role="dialog" aria-modal="true">
         {title && (
           <div className="modal-head">
             <h2>{title}</h2>
@@ -91,7 +95,11 @@ export function promptDialog(o: { title: string; label: string; value?: string; 
 // Toasts
 
 let toastHost: HTMLDivElement | null = null;
-export function toast(message: string, kind: 'info' | 'error' | 'success' = 'info', ms = 3200, action?: { label: string; onClick: () => void }) {
+/** Take away leftover messages (not errors) when something new opens. */
+export function clearToasts() { toastHost?.querySelectorAll('.toast:not(.toast-error)').forEach((t) => t.classList.remove('show')); }
+export function toast(message: string, kind: 'info' | 'error' | 'success' = 'info', ms = 3200, action?: { label: string; onClick: () => void }, group = '') {
+  // a newer message about the same thing replaces the older one
+  if (group) toastHost?.querySelectorAll(`[data-group="${group}"]`).forEach((t) => t.remove());
   if (!toastHost) {
     toastHost = document.createElement('div');
     toastHost.className = 'toast-host';
@@ -100,6 +108,7 @@ export function toast(message: string, kind: 'info' | 'error' | 'success' = 'inf
   }
   const el = document.createElement('div');
   el.className = `toast toast-${kind}`;
+  el.dataset.group = group;
   el.textContent = message;
   if (action) {
     const b = document.createElement('button');
@@ -122,6 +131,8 @@ export interface MenuItem {
   label: string;
   icon?: import('./Icon').IconName;
   shortcut?: string;
+  /** Small gray words on the right, shown on phones too (shortcuts aren't). */
+  note?: string;
   danger?: boolean;
   disabled?: boolean;
   onSelect: () => void;
@@ -163,6 +174,7 @@ export function Menu({ x, y, items, onClose, align = 'left' }: { x: number; y: n
             onClick={() => { onClose(); it.onSelect(); }}>
             {it.icon && <Icon name={it.icon} size={17} />}
             <span className="menu-label">{it.label}</span>
+            {it.note && <span className="menu-note">{it.note}</span>}
             {it.shortcut && <span className="menu-shortcut">{it.shortcut}</span>}
           </button>
         ))}

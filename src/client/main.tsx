@@ -5,6 +5,9 @@ import './theme.css';
 import './app.css';
 import './theme';
 import { App } from './App';
+import { watchKeyboard } from './ui/touch';
+
+watchKeyboard();
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

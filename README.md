@@ -121,6 +121,13 @@ in `src/worker/index.ts`), where it can be restored. After that it is removed.
 Everything visual (colors for light/dark mode, spacing, corner rounding,
 shadows, font, toolbar/sidebar sizes) is in **`src/client/theme.css`**.
 
+## Phones
+
+Below 820px wide the editor switches to its phone layout (`PHONE` in
+`src/client/ui/touch.ts`, matched in `app.css`): tap the name to rename, tools sit
+in a dock at the bottom, and panels open as sheets that close with a swipe down.
+Below 640px every dialog is a sheet too.
+
 ## Keyboard shortcuts
 
 People can press **?** on any page for the list (`LIST` in `src/client/ui/keys.tsx`).

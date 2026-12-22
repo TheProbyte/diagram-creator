@@ -4,6 +4,7 @@ import { navigate } from '../router';
 import { currentTheme, toggleTheme } from '../theme';
 import { showMenu, type MenuEntry } from './dialogs';
 import { isTyping, openShortcuts } from './keys';
+import { touchOnly } from './touch';
 import { openReport } from './ReportDialog';
 
 type AnyMouse = Pick<MouseEvent, 'target' | 'defaultPrevented'>;
@@ -20,7 +21,7 @@ export function settingsItems(): MenuEntry[] {
   const dark = currentTheme() === 'dark';
   return [
     { label: dark ? 'Light mode' : 'Dark mode', icon: dark ? 'sun' : 'moon', onSelect: toggleTheme },
-    { label: 'Keyboard shortcuts', icon: 'keyboard', shortcut: '?', onSelect: openShortcuts },
+    ...(touchOnly() ? [] : [{ label: 'Keyboard shortcuts', icon: 'keyboard' as const, shortcut: '?', onSelect: openShortcuts }]),
   ];
 }
 

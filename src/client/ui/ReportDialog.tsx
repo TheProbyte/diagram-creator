@@ -4,6 +4,7 @@ import type { ReportKind } from '../../shared/types';
 import { LOCATION_TREE, ROOMS } from '../../shared/locations';
 import { api } from '../api';
 import { Icon, type IconName } from './Icon';
+import { touchOnly } from './touch';
 import { EaseHeight } from './motion';
 import { Modal, mountDialog, toast } from './dialogs';
 
@@ -60,7 +61,7 @@ function ReportDialog({ start, onClose }: { start: { kind?: ReportKind; location
         </label>
         <label className="field">
           <span className="field-label">{k.ask}</span>
-          <textarea className="input textarea" rows={5} maxLength={2000} autoFocus value={message} placeholder={k.example} onChange={(e) => setMessage(e.target.value)} />
+          <textarea className="input textarea" rows={5} maxLength={2000} autoFocus={!touchOnly()} value={message} placeholder={k.example} onChange={(e) => setMessage(e.target.value)} />
         </label>
       </EaseHeight>
     </Modal>

@@ -1,6 +1,6 @@
 // Actions that need the server, dialogs or the canvas engine (manager tools,
 // event details, text editing). Keeps Sidebar/Toolbar components simple.
-import type { ResourceDef } from '../../shared/types';
+import type { ResourceDef, ShapeItem } from '../../shared/types';
 import { itemPieces, polyAABB } from '../../shared/geometry';
 import type { RowLayout } from '../../shared/rows';
 import { api } from '../api';
@@ -13,6 +13,8 @@ export interface ControllerHooks {
   editEvent: () => void;
   editText: (id: string) => void;
   makeRows: (resourceId?: string) => void;
+  /** Something was just added from the panel. `again` adds another one. */
+  added: (name: string, again?: () => void) => void;
   setImage: (img: HTMLImageElement | null) => void;
 }
 
@@ -24,6 +26,16 @@ export class EditorController {
 
   editEvent() { this.hooks.editEvent(); }
   editText(id: string) { this.hooks.editText(id); }
+  /** Add from the furniture panel or a menu. */
+  addResource(id: string) {
+    const n = this.store.items.length;
+    this.store.addResource(id);
+    if (this.store.items.length > n) this.hooks.added(this.store.lookup(id)?.name ?? 'Item', () => this.addResource(id));
+  }
+  addShape(shape: ShapeItem['shape']) {
+    this.store.addShape(shape);
+    this.hooks.added({ rect: 'Rectangle', ellipse: 'Circle', triangle: 'Triangle', line: 'Line' }[shape]);
+  }
   makeRows(resourceId?: string) { this.hooks.makeRows(resourceId); }
 
   /** Returns false (after explaining why) if the rows couldn't be placed. */

@@ -12,10 +12,13 @@ import { fmtFeet } from './snapping';
 import type { EditorController } from './controller';
 import { formatDate, formatTime } from './sheet';
 
-export function Sidebar({ store, ctl, isManager }: { store: EditorStore; ctl: EditorController; isManager: boolean }) {
+/** On phones the panel is a sheet that shows one thing at a time (`only`). */
+export function Sidebar({ store, ctl, isManager, only }: { store: EditorStore; ctl: EditorController; isManager: boolean; only?: 'add' | 'item' }) {
   if (store.mode === 'mapEdit') return <MapEditPanel store={store} ctl={ctl} />;
   if (store.mode === 'resourceEdit') return <ResourceEditPanel store={store} ctl={ctl} />;
   const sel = store.selectedItems;
+  if (only === 'item') return <div className="sidebar-inner">{sel.length > 0 && <SelectionSettings store={store} ctl={ctl} isManager={isManager} />}</div>;
+  if (only === 'add') return <div className="sidebar-inner"><AddSection store={store} ctl={ctl} /><ResourceGrid store={store} ctl={ctl} isManager={isManager} /></div>;
   return (
     <div className="sidebar-inner">
       <AddSection store={store} ctl={ctl} />
@@ -28,16 +31,16 @@ export function Sidebar({ store, ctl, isManager }: { store: EditorStore; ctl: Ed
 function AddSection({ store, ctl }: { store: EditorStore; ctl: EditorController }) {
   return (
     <section className="side-section">
-      <h3 className="side-title">Add</h3>
+      <h3 className="side-title add-title">Add</h3>
       <div className="add-row">
         <button className="btn add-btn" title="Add text (T)" onClick={() => { const id = store.addText(); ctl.editText(id); }}>
           <Icon name="text" size={18} /> Text
         </button>
         <button className="btn add-btn" onClick={(e) => menuUnder(e.currentTarget, [
-          { label: 'Rectangle', icon: 'square', shortcut: 'R', onSelect: () => store.addShape('rect') },
-          { label: 'Circle', icon: 'circle', shortcut: 'C', onSelect: () => store.addShape('ellipse') },
-          { label: 'Triangle', icon: 'triangle', onSelect: () => store.addShape('triangle') },
-          { label: 'Line', icon: 'line', shortcut: 'L', onSelect: () => store.addShape('line') },
+          { label: 'Rectangle', icon: 'square', shortcut: 'R', onSelect: () => ctl.addShape('rect') },
+          { label: 'Circle', icon: 'circle', shortcut: 'C', onSelect: () => ctl.addShape('ellipse') },
+          { label: 'Triangle', icon: 'triangle', onSelect: () => ctl.addShape('triangle') },
+          { label: 'Line', icon: 'line', shortcut: 'L', onSelect: () => ctl.addShape('line') },
         ])}>
           <Icon name="shapes" size={18} /> Shape
         </button>
@@ -264,11 +267,11 @@ function ResourceGrid({ store, ctl, isManager }: { store: EditorStore; ctl: Edit
           return (
             <button key={r.id} className="res-card" disabled={avail <= 0} draggable={avail > 0}
               onDragStart={(e) => { e.dataTransfer.setData('text/x-np-resource', r.id); e.dataTransfer.effectAllowed = 'copy'; }}
-              onClick={() => store.addResource(r.id)} title={`Add ${r.name}`}
+              onClick={() => ctl.addResource(r.id)} title={`Add ${r.name}`}
               onContextMenu={(e) => {
                 e.preventDefault();
                 showMenu(e.clientX, e.clientY, [
-                  { label: 'Add to the room', icon: 'plus', disabled: avail <= 0, onSelect: () => store.addResource(r.id) },
+                  { label: 'Add to the room', icon: 'plus', disabled: avail <= 0, onSelect: () => ctl.addResource(r.id) },
                   { label: 'Make rows of these…', icon: 'rows', disabled: avail <= 0, onSelect: () => ctl.makeRows(r.id) },
                   { label: 'Select all of these', icon: 'pointer', disabled: !mine(r.id).length, onSelect: () => store.select(mine(r.id)) },
                   'divider',

@@ -9,8 +9,10 @@ import type { EditorStore } from './store';
 
 const GAP = 12;
 
-export function FloatingToolbar({ store, engine, hidden, mod, onMore, onArrange }: {
+export function FloatingToolbar({ store, engine, hidden, mod, onEdit, onMore, onArrange }: {
   store: EditorStore; engine: CanvasEngine | null; hidden: boolean; mod: string;
+  /** Phones only: open the settings sheet for text and shapes. */
+  onEdit?: () => void;
   onMore: (x: number, y: number) => void; onArrange: (x: number, y: number) => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -39,6 +41,8 @@ export function FloatingToolbar({ store, engine, hidden, mod, onMore, onArrange 
   }, [engine, show]);
 
   if (!show) return null;
+  const one = sel === 1 ? store.selectedItems[0] : null;
+  const edit = one && one.type !== 'resource' ? onEdit : undefined;
   const at = (fn: (x: number, y: number) => void) => (e: React.MouseEvent<HTMLElement>) => {
     const r = e.currentTarget.getBoundingClientRect();
     fn(r.left, r.bottom + 6);
@@ -50,13 +54,14 @@ export function FloatingToolbar({ store, engine, hidden, mod, onMore, onArrange 
       {store.selectionLocked ? (
         <Btn icon="unlock" label="Unlock" title="Unlock so it can be moved again" onClick={() => store.toggleLock()} />
       ) : <>
+        {edit && <Btn icon="sliders" label="Edit" title="Color, size and words" onClick={edit} />}
         <Btn icon="copy" label="Duplicate" title={`Duplicate (${mod}D), or hold Alt and drag`} onClick={() => store.duplicate()} />
         <Btn icon="rotate" label="Turn" title="Turn a quarter turn (Q)" onClick={() => store.turnSelection()} />
         {sel > 1 && <Btn icon={store.selectionIsGroup ? 'ungroup' : 'group'} label={store.selectionIsGroup ? 'Ungroup' : 'Group'}
           title={store.selectionIsGroup ? `Ungroup, to move pieces one by one (${mod}G)` : `Group, so they move together (${mod}G)`} onClick={() => store.toggleGroup()} />}
         {store.selectionUnits.length > 1
           ? <Btn icon="alignCenterX" label="Line up" title="Line up or space evenly" onClick={at(onArrange)} />
-          : <Btn icon="lock" label="Lock" title="Lock in place so it can't be bumped (K)" onClick={() => store.toggleLock()} />}
+          : !edit && <Btn icon="lock" label="Lock" title="Lock in place so it can't be bumped (K)" onClick={() => store.toggleLock()} />}
         <Btn icon="trash" label="Delete" title="Delete (Del)" danger onClick={() => store.deleteSelection()} />
         <Btn icon="more" label="More" title="More options" onClick={at(onMore)} />
       </>}
@@ -83,7 +88,7 @@ export function arrangeMenu(s: EditorStore): MenuEntry[] {
     { label: 'Line up in one row', icon: 'alignMiddle', onSelect: () => s.align('y', 'center') },
     { label: 'Line up bottoms', icon: 'alignBottom', onSelect: () => s.align('y', 'end') },
     'divider',
-    { label: 'Space evenly across', icon: 'spaceX', disabled: few, shortcut: few ? 'needs 3 or more' : undefined, onSelect: () => s.distribute('x') },
-    { label: 'Space evenly down', icon: 'spaceY', disabled: few, shortcut: few ? 'needs 3 or more' : undefined, onSelect: () => s.distribute('y') },
+    { label: 'Space evenly across', icon: 'spaceX', disabled: few, note: few ? 'needs 3 or more' : undefined, onSelect: () => s.distribute('x') },
+    { label: 'Space evenly down', icon: 'spaceY', disabled: few, note: few ? 'needs 3 or more' : undefined, onSelect: () => s.distribute('y') },
   ];
 }

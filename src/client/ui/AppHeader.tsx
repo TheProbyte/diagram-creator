@@ -7,6 +7,7 @@ import { Logo } from './Logo';
 import { menuUnder } from './dialogs';
 import { openShortcuts } from './keys';
 import { openReport } from './ReportDialog';
+import { touchOnly } from './touch';
 import { useTheme } from '../theme';
 
 let lastOpen = 0; // reports waiting to be read; remembered so the number doesn't flicker between pages
@@ -40,10 +41,10 @@ export function AppHeader({ user, onSignOut }: { user: User; onSignOut: () => vo
           'divider',
           ...(isManager ? [
             { label: 'People', icon: 'users' as const, onSelect: () => navigate('/people') },
-            { label: 'Reports', icon: 'flag' as const, shortcut: open ? `${open} new` : undefined, onSelect: () => navigate('/reports') },
+            { label: 'Reports', icon: 'flag' as const, note: open ? `${open} new` : undefined, onSelect: () => navigate('/reports') },
             'divider' as const,
           ] : []),
-          { label: 'Keyboard shortcuts', icon: 'keyboard', shortcut: '?', onSelect: openShortcuts },
+          ...(touchOnly() ? [] : [{ label: 'Keyboard shortcuts', icon: 'keyboard' as const, shortcut: '?', onSelect: openShortcuts }]),
           { label: 'Sign out', icon: 'logout', onSelect: onSignOut },
         ], 'right')}>
           <span className="avatar">{(user.name || user.email).slice(0, 1).toUpperCase()}{isManager && open > 0 && <i className="dot" title={`${open} new report${open === 1 ? '' : 's'}`} />}</span>

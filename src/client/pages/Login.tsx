@@ -62,7 +62,7 @@ export function LoginPage({ onSignedIn, hasSharedWork }: { onSignedIn: (u: User)
         </label>
         <label className="check">
           <input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} />
-          Keep me signed in on this computer
+          Keep me signed in on this device
         </label>
         {error && <p className="error-text" role="alert">{error}</p>}
         <button className="btn btn-primary btn-lg btn-block" disabled={busy || !email.trim()}>{busy ? 'Signing in…' : 'Sign in'}</button>
