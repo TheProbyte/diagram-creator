@@ -8,6 +8,19 @@
     <title>Northpointe Room Setups</title>
     <script>
       try { var t = localStorage.getItem('np-theme'); if (t) document.documentElement.dataset.theme = t; } catch (e) {}
+      // Right after a deploy, some servers still run the old version for a moment and
+      // don't have the new files yet. Ask again instead of showing a broken page.
+      window.npRetry = function (el) {
+        var n = +(el.getAttribute('data-try') || 0) + 1, key = el.src ? 'src' : 'href';
+        if (n > 40) return;
+        setTimeout(function () {
+          var c = document.createElement(el.tagName);
+          for (var i = 0; i < el.attributes.length; i++) c.setAttribute(el.attributes[i].name, el.attributes[i].value);
+          c.setAttribute('data-try', n);
+          c.setAttribute(key, el.getAttribute(key).split('?')[0] + '?try=' + n);
+          el.replaceWith(c);
+        }, Math.min(3000, 400 * n));
+      };
     </script>
   </head>
   <body>

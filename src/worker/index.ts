@@ -641,7 +641,7 @@ function serveApp(url: URL): Response {
   let a = ASSETS[url.pathname];
   // single-page app: unknown paths without a file extension get index.html
   if (!a && !/\.[a-z0-9]+$/i.test(url.pathname)) a = ASSETS['/index.html'];
-  if (!a) return new Response('Not found', { status: 404 });
+  if (!a) return new Response('Not found', { status: 404, headers: { 'cache-control': 'no-store' } });
   return new Response(a.body, {
     headers: {
       'content-type': a.type,
