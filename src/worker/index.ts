@@ -4,7 +4,7 @@
 
 import { ROOMS_BY_ID } from '../shared/locations';
 import { FURNITURE_VERSION, defaultResourcesFor } from '../shared/defaultResources';
-import type { DiagramDoc, EventInfo, MapConfig, ResourceDef, Role, User } from '../shared/types';
+import type { DiagramDoc, EventInfo, MapConfig, ResourceDef, User } from '../shared/types';
 import mapManifest from '../shared/generated/maps.json';
 import mapSettings from '../shared/mapSettings.json';
 import { ASSETS } from './generated/assets';
@@ -12,7 +12,7 @@ import { ASSETS } from './generated/assets';
 export interface Env {
   DB: D1Database;
   FILES?: R2Bucket;
-  /** "dev" = any sign-in word works (single shared profile). Anything else = locked. */
+  /** "email" = sign in by typing a work email (not verified). Anything else = nobody can sign in. */
   AUTH_MODE?: string;
   ALLOWED_EMAIL_DOMAIN?: string;
   /** Comma-separated emails that are always managers. */
@@ -25,7 +25,11 @@ const MAPS = mapManifest as Manifest;
 const MAP_SETTINGS = mapSettings as unknown as Record<string, { pxPerFoot: number; crop: [number, number, number, number] } | undefined>;
 
 const SESSION_COOKIE = 'np_session';
-const SESSION_DAYS = 30;
+const REMEMBER_DAYS = 180;
+/** Without "Keep me signed in" the cookie ends with the browser; this is the server's own limit. */
+const SESSION_DAYS = 7;
+/** The one profile everyone shared before accounts existed. */
+const SHARED_USER = 'owner';
 const DEFAULT_PX_PER_FOOT = 10;
 
 class HttpError extends Error {
@@ -66,9 +70,10 @@ function getCookie(req: Request, name: string): string | null {
   return null;
 }
 
-function sessionCookie(token: string, req: Request, maxAge: number): string {
+/** maxAge in seconds; null = until the browser is closed. */
+function sessionCookie(token: string, req: Request, maxAge: number | null): string {
   const secure = new URL(req.url).protocol === 'https:' ? '; Secure' : '';
-  return `${SESSION_COOKIE}=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${secure}`;
+  return `${SESSION_COOKIE}=${token}; Path=/; HttpOnly; SameSite=Lax${maxAge === null ? '' : `; Max-Age=${maxAge}`}${secure}`;
 }
 
 async function currentUser(req: Request, env: Env): Promise<User | null> {
@@ -92,33 +97,67 @@ function requireManager(u: User) {
   if (u.role !== 'manager') throw new HttpError(403, 'Only managers can change room settings.');
 }
 
-async function login(req: Request, env: Env): Promise<Response> {
-  const { email } = await body<{ email?: string }>(req);
-  const word = (email ?? '').trim();
-  if (!word) throw new HttpError(400, 'Please enter your email.');
+/** Turn what was typed into a full work email. "jsmith" is enough; other domains are refused. */
+function workEmail(typed: unknown, env: Env): string {
+  const domain = (env.ALLOWED_EMAIL_DOMAIN || 'northpointe.org').toLowerCase();
+  let email = String(typed ?? '').trim().toLowerCase();
+  if (!email) throw new HttpError(400, 'Please enter your email.');
+  if (!email.includes('@')) email += `@${domain}`;
+  const [name, at] = [email.slice(0, email.lastIndexOf('@')), email.slice(email.lastIndexOf('@') + 1)];
+  if (at !== domain) throw new HttpError(400, `Please use your @${domain} email.`);
+  if (name.length > 64 || !/^[a-z0-9]+([._'+-][a-z0-9]+)*$/.test(name)) throw new HttpError(400, "That email doesn't look right. Please check it.");
+  return email;
+}
 
-  if (env.AUTH_MODE !== 'dev') {
-    // Production sign-in (verified Microsoft / Google / email link) is not
-    // switched on yet. Refuse rather than trusting a typed address.
-    throw new HttpError(403, 'Sign-in is not configured yet.');
+const isManagerEmail = (email: string, env: Env) =>
+  (env.MANAGER_EMAILS ?? '').toLowerCase().split(',').map((e) => e.trim()).includes(email);
+
+/** Is this browser still signed in to the shared profile everyone used before accounts existed? */
+async function onSharedProfile(req: Request, env: Env): Promise<boolean> {
+  const token = getCookie(req, SESSION_COOKIE);
+  return !!token && !!(await env.DB.prepare(`SELECT 1 FROM sessions WHERE id = ? AND user_id = ? AND expires_at > ?`).bind(token, SHARED_USER, now()).first());
+}
+
+/**
+ * Email sign-in WITHOUT proof that the person owns the address (chosen for now, see README).
+ * An unknown email gets `needName` back first, which also catches typos before an account is made.
+ */
+async function login(req: Request, env: Env): Promise<Response> {
+  if (env.AUTH_MODE !== 'email') throw new HttpError(403, 'Sign-in is not available right now.');
+  const b = await body<{ email?: string; name?: string; remember?: boolean }>(req);
+  const email = workEmail(b.email, env);
+  const find = () => env.DB.prepare(`SELECT id, email, name, role FROM users WHERE email = ?`).bind(email).first<User>();
+
+  let user = await find();
+  if (!user) {
+    const name = String(b.name ?? '').replace(/\s+/g, ' ').trim().slice(0, 60);
+    if (!name) return json({ needName: true, email });
+    await env.DB.prepare(`INSERT INTO users (id, email, name, role, created_at) VALUES (?, ?, ?, 'user', ?) ON CONFLICT(email) DO NOTHING`)
+      .bind(newId(), email, name, now()).run();
+    user = (await find())!;
   }
 
-  // Development mode: any word signs in to the single shared owner profile.
-  const id = 'owner';
-  const role: Role = 'manager';
-  await env.DB.prepare(
-    `INSERT INTO users (id, email, name, role, created_at) VALUES (?, ?, ?, ?, ?)
-     ON CONFLICT(id) DO UPDATE SET role = excluded.role`,
-  )
-    .bind(id, 'owner@local', 'Owner', role, now())
-    .run();
+  const old = getCookie(req, SESSION_COOKIE);
+  const work: D1PreparedStatement[] = [];
+  const takesOver = await onSharedProfile(req, env);
+  if (takesOver) {
+    // Once only: the shared profile's diagrams and manager rights move to this account.
+    work.push(
+      env.DB.prepare(`UPDATE diagrams SET owner_id = ? WHERE owner_id = ?`).bind(user.id, SHARED_USER),
+      env.DB.prepare(`DELETE FROM sessions WHERE user_id = ?`).bind(SHARED_USER),
+    );
+  }
+  if (user.role !== 'manager' && (takesOver || isManagerEmail(email, env))) {
+    work.push(env.DB.prepare(`UPDATE users SET role = 'manager' WHERE id = ?`).bind(user.id));
+    user.role = 'manager';
+  }
+  if (old) work.push(env.DB.prepare(`DELETE FROM sessions WHERE id = ?`).bind(old));
 
   const token = randomToken();
-  await env.DB.prepare(`INSERT INTO sessions (id, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)`)
-    .bind(token, id, now(), now() + SESSION_DAYS * 86400_000)
-    .run();
-  const user = await env.DB.prepare(`SELECT id, email, name, role FROM users WHERE id = ?`).bind(id).first<User>();
-  return json({ user }, 200, { 'set-cookie': sessionCookie(token, req, SESSION_DAYS * 86400) });
+  const days = b.remember ? REMEMBER_DAYS : SESSION_DAYS;
+  work.push(env.DB.prepare(`INSERT INTO sessions (id, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)`).bind(token, user.id, now(), now() + days * 86400_000));
+  await env.DB.batch(work);
+  return json({ user }, 200, { 'set-cookie': sessionCookie(token, req, b.remember ? days * 86400 : null) });
 }
 
 async function logout(req: Request, env: Env): Promise<Response> {
@@ -329,7 +368,12 @@ function route(method: string, pattern: string, h: Handler) {
 
 route('POST', '/api/auth/login', (req, env) => login(req, env));
 route('POST', '/api/auth/logout', (req, env) => logout(req, env));
-route('GET', '/api/me', async (req, env) => json({ user: await currentUser(req, env), authMode: env.AUTH_MODE === 'dev' ? 'dev' : 'locked' }));
+route('GET', '/api/me', async (req, env) => {
+  // A tab left open on the old shared profile can keep saving. On the next page load it is asked to sign in.
+  const user = await currentUser(req, env);
+  const shared = user?.id === SHARED_USER;
+  return json({ user: shared ? null : user, hasSharedWork: shared });
+});
 
 route('GET', '/api/locations', async (req, env) => {
   await requireUser(req, env);

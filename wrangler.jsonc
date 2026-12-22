@@ -21,8 +21,8 @@
     { "binding": "FILES", "bucket_name": "northpointe-room-setups" }
   ],
   "vars": {
-    // "dev" = any word signs in to one shared manager profile. Switch off before real use.
-    "AUTH_MODE": "dev",
+    // "email" = people sign in by typing their work email. Nothing proves the address is theirs yet.
+    "AUTH_MODE": "email",
     "ALLOWED_EMAIL_DOMAIN": "northpointe.org",
     "MANAGER_EMAILS": ""
   },

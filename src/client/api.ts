@@ -31,8 +31,9 @@ async function call<T>(method: string, path: string, body?: unknown, raw?: BodyI
 }
 
 export const api = {
-  me: () => call<{ user: User | null; authMode: 'dev' | 'locked' }>('GET', '/api/me'),
-  login: (email: string) => call<{ user: User }>('POST', '/api/auth/login', { email }),
+  me: () => call<{ user: User | null; hasSharedWork?: boolean }>('GET', '/api/me'),
+  /** `needName` comes back when the email is new; call again with a name to make the account. */
+  login: (d: { email: string; name?: string; remember: boolean }) => call<{ user?: User; needName?: boolean; email?: string }>('POST', '/api/auth/login', d),
   logout: () => call('POST', '/api/auth/logout', {}),
 
   locations: () => call<{ locations: Record<string, { available: boolean; thumbUrl: string | null }> }>('GET', '/api/locations'),

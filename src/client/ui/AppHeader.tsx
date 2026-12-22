@@ -27,7 +27,7 @@ export function AppHeader({ user, onSignOut }: { user: User; onSignOut: () => vo
       </div>
       {menu && (
         <Menu x={menu.x} y={menu.y} align="right" onClose={() => setMenu(null)} items={[
-          { label: user.role === 'manager' ? 'Manager account' : 'Signed in', icon: 'user', disabled: true, onSelect: () => {} },
+          { label: user.email, icon: 'user', disabled: true, onSelect: () => {} },
           'divider',
           { label: 'Sign out', icon: 'logout', onSelect: onSignOut },
         ]} />

@@ -9,23 +9,23 @@ import { TrashPage } from './pages/Trash';
 import { EditorPage } from './editor/Editor';
 
 export function App() {
-  const [auth, setAuth] = useState<{ user: User | null; authMode: 'dev' | 'locked' } | null>(null);
+  const [auth, setAuth] = useState<{ user: User | null; hasSharedWork?: boolean } | null>(null);
   const loc = useLocation();
 
   useEffect(() => {
-    api.me().then(setAuth).catch(() => setAuth({ user: null, authMode: 'locked' }));
+    api.me().then(setAuth).catch(() => setAuth({ user: null }));
     const out = () => setAuth((a) => (a ? { ...a, user: null } : a));
     window.addEventListener('np:signed-out', out);
     return () => window.removeEventListener('np:signed-out', out);
   }, []);
 
   if (!auth) return <div className="page-center"><div className="spinner" /></div>;
-  if (!auth.user) return <LoginPage authMode={auth.authMode} onSignedIn={(user) => { setAuth({ ...auth, user }); navigate(location.pathname === '/login' ? '/' : location.pathname + location.search, true); }} />;
+  if (!auth.user) return <LoginPage hasSharedWork={auth.hasSharedWork} onSignedIn={(user) => { setAuth({ user }); navigate(location.pathname === '/login' ? '/' : location.pathname + location.search, true); }} />;
 
   const user = auth.user;
   const signOut = async () => {
     await api.logout().catch(() => {});
-    setAuth({ ...auth, user: null });
+    setAuth({ user: null });
     navigate('/', true);
   };
 

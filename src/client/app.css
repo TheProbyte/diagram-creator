@@ -214,6 +214,10 @@ img { display: block; }
 .login-card h1 { margin: var(--space-4) 0 var(--space-1); }
 .login-card > p.muted { margin-bottom: var(--space-5); }
 .login-card .btn-block { margin-top: var(--space-2); }
+.check { display: flex; align-items: center; gap: 10px; min-height: 44px; font-weight: 550; cursor: pointer; }
+.check input { width: 20px; height: 20px; margin: 0; accent-color: var(--accent); cursor: pointer; }
+.login-email { overflow-wrap: anywhere; }
+.login-card .btn-back { margin-top: var(--space-2); width: 100%; }
 
 /* ---------------------------------------------------------------- dialogs + menus */
 .modal-backdrop { position: fixed; inset: 0; z-index: 100; background: rgba(10, 10, 10, 0.42); display: grid; place-items: center; padding: var(--space-4); animation: fade var(--medium) var(--ease); }

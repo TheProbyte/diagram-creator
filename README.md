@@ -61,20 +61,25 @@ Put the D1 `database_id` and your `account_id` in `wrangler.jsonc`.
 
 ## Sign-in (current state)
 
-`AUTH_MODE` in `wrangler.jsonc` is `"dev"`: **any word signs in to one shared
-manager profile.** This is for previewing only. Anyone with the link can get in.
+People type their `@northpointe.org` email (`ALLOWED_EMAIL_DOMAIN`). The first
+time, they also give their name. Each email has its own diagrams. "Keep me signed
+in" lasts 180 days on that browser; without it, closing the browser signs out.
 
-Before real use, switch to verified sign-in for `@northpointe.org`
-(`ALLOWED_EMAIL_DOMAIN`). The planned options are Microsoft or Google
-organizational sign-in, or Cloudflare Access in front of the site. Setting
-`AUTH_MODE` to anything other than `dev` refuses all sign-ins until then.
+**The email is not verified.** Anyone with the link who types someone's email gets
+into that person's account, manager rights included. Before sharing the site
+widely, add proof of ownership, such as a one-time code by email or Microsoft
+sign-in. Setting `AUTH_MODE` to anything other than `email` turns all sign-ins off.
+
+Before accounts existed, everyone used one shared profile. The first person to
+sign in on a browser still using it takes over its diagrams and becomes a manager.
 
 Secrets (OAuth client secrets, etc.) go in with `npx wrangler secret put NAME`,
 or in `.dev.vars` locally. Never commit them.
 
 ### Manager permissions
 
-Once real sign-in is on, list manager emails in `MANAGER_EMAILS`, or run:
+New accounts are regular users. To make someone a manager, list their email in
+`MANAGER_EMAILS` (comma-separated), or run:
 
 ```bash
 npx wrangler d1 execute DB --remote --command "UPDATE users SET role='manager' WHERE email='name@northpointe.org'"
