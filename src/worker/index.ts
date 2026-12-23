@@ -82,7 +82,7 @@ async function currentUser(req: Request, env: Env): Promise<User | null> {
   const token = getCookie(req, SESSION_COOKIE);
   if (!token) return null;
   const row = await env.DB.prepare(
-    `SELECT u.id, u.email, u.name, u.role FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.id = ? AND s.expires_at > ?`,
+    `SELECT u.id, u.email, u.name, u.role, u.tour_at AS tourAt FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.id = ? AND s.expires_at > ?`,
   )
     .bind(token, now())
     .first<User>();
@@ -129,7 +129,7 @@ async function login(req: Request, env: Env): Promise<Response> {
   if (env.AUTH_MODE !== 'email') throw new HttpError(403, 'Sign-in is not available right now.');
   const b = await body<{ email?: string; name?: string; remember?: boolean }>(req);
   const email = workEmail(b.email, env);
-  const find = () => env.DB.prepare(`SELECT id, email, name, role FROM users WHERE email = ?`).bind(email).first<User>();
+  const find = () => env.DB.prepare(`SELECT id, email, name, role, tour_at AS tourAt FROM users WHERE email = ?`).bind(email).first<User>();
 
   let user = await find();
   if (!user) {
@@ -386,6 +386,13 @@ route('GET', '/api/me', async (req, env) => {
   const shared = user?.id === SHARED_USER;
   if (user) await env.DB.prepare(`UPDATE users SET last_seen_at = ? WHERE id = ? AND coalesce(last_seen_at, 0) < ?`).bind(now(), user.id, now() - 3600_000).run();
   return json({ user: shared ? null : user, hasSharedWork: shared });
+});
+
+/** Finished or skipped the tutorial: it isn't offered again by itself. */
+route('PUT', '/api/me/tour', async (req, env) => {
+  const user = await requireUser(req, env);
+  await env.DB.prepare(`UPDATE users SET tour_at = ? WHERE id = ?`).bind(now(), user.id).run();
+  return json({ ok: true });
 });
 
 route('GET', '/api/locations', async (req, env) => {

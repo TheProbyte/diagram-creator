@@ -149,6 +149,16 @@ on the table or in the side panel. If a room's map is redrawn, check its numbers
 An arrow is a line shape with points (`tipStart`, `tipEnd`) and an optional bend
 (`bendX`, `bendY`: where its middle is pulled to).
 
+## Tutorial
+
+`src/client/ui/tour.tsx`. Offered once to every account (`users.tour_at` is empty until it is
+finished or skipped), and always there under **Tutorial**: at the top of My Diagrams, at the
+bottom of the editor, and in the menus. A green arrow points at the real button and moves on
+when the person has done it. What it says is worked out from the page they're on and what
+changed in the diagram, so wandering off, reloading or deleting things doesn't break it. The
+words are all in `look` and `inEditor`. To offer it to everyone again after a big change:
+`UPDATE users SET tour_at = NULL`.
+
 ## Filling an area and walking space
 
 **Fill area** (A) is the one tool for rows of anything. Choose what goes in, then drag a

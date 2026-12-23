@@ -73,7 +73,7 @@ function AddSection({ store, ctl }: { store: EditorStore; ctl: EditorController 
         ])}>
           <Icon name="arrow" size={18} /> Arrow
         </button>
-        <button className="btn add-btn wide" title="Drag a box on the floor and fill it with rows of chairs or tables, straight or angled (A)" onClick={() => ctl.fillArea()}>
+        <button data-tour="fill" className="btn add-btn wide" title="Drag a box on the floor and fill it with rows of chairs or tables, straight or angled (A)" onClick={() => ctl.fillArea()}>
           <Icon name="fill" size={18} /> Fill area with furniture
         </button>
       </div>

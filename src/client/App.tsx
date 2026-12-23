@@ -12,6 +12,7 @@ import { SharedPage } from './pages/Shared';
 import { MenuHost } from './ui/dialogs';
 import { openShortcuts, useKeys } from './ui/keys';
 import { onAnyRightClick } from './ui/siteMenu';
+import { Tour } from './ui/tour';
 import { EditorPage } from './editor/Editor';
 
 export function App() {
@@ -55,5 +56,5 @@ export function App() {
     if (loc.path === '/deleted') return <TrashPage user={user} onSignOut={signOut} />;
     return <Dashboard user={user} onSignOut={signOut} />;
   };
-  return <>{page()}<MenuHost /></>;
+  return <>{page()}<Tour key={user.id} user={user} onSeen={() => setAuth((a) => (a?.user ? { ...a, user: { ...a.user, tourAt: Date.now() } } : a))} /><MenuHost /></>;
 }

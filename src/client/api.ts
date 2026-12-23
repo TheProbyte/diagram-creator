@@ -34,6 +34,7 @@ export const api = {
   me: () => call<{ user: User | null; hasSharedWork?: boolean }>('GET', '/api/me'),
   /** `needName` comes back when the email is new; call again with a name to make the account. */
   login: (d: { email: string; name?: string; remember: boolean }) => call<{ user?: User; needName?: boolean; email?: string }>('POST', '/api/auth/login', d),
+  tourSeen: () => call('PUT', '/api/me/tour', {}),
   logout: () => call('POST', '/api/auth/logout', {}),
 
   people: () => call<{ people: Person[] }>('GET', '/api/people'),

@@ -80,7 +80,7 @@ export function FloatingToolbar({ store, engine, hidden, mod, onEdit, onSeveral,
 
 function Btn({ icon, label, title, danger, onClick }: { icon: IconName; label: string; title: string; danger?: boolean; onClick: (e: React.MouseEvent<HTMLElement>) => void }) {
   return (
-    <button className={danger ? 'danger' : ''} title={title} onClick={onClick}>
+    <button data-tour={icon} className={danger ? 'danger' : ''} title={title} onClick={onClick}>
       <Icon name={icon} size={18} /><span>{label}</span>
     </button>
   );

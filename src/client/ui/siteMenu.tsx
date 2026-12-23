@@ -6,6 +6,7 @@ import { showMenu, type MenuEntry } from './dialogs';
 import { isTyping, openShortcuts } from './keys';
 import { touchOnly } from './touch';
 import { openReport } from './ReportDialog';
+import { startTour } from './tour';
 
 type AnyMouse = Pick<MouseEvent, 'target' | 'defaultPrevented'>;
 
@@ -20,6 +21,7 @@ export const menuTaken = (e: AnyMouse) => e.defaultPrevented || keepsOwnMenu(e) 
 export function settingsItems(): MenuEntry[] {
   const dark = currentTheme() === 'dark';
   return [
+    { label: 'Tutorial', icon: 'help', onSelect: startTour },
     { label: dark ? 'Light mode' : 'Dark mode', icon: dark ? 'sun' : 'moon', onSelect: toggleTheme },
     ...(touchOnly() ? [] : [{ label: 'Keyboard shortcuts', icon: 'keyboard' as const, shortcut: '?', onSelect: openShortcuts }]),
   ];

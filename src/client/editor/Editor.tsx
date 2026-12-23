@@ -14,6 +14,7 @@ import { openReport } from '../ui/ReportDialog';
 import { openShare } from '../ui/ShareDialog';
 import { saveAsSetup, StartWith } from '../ui/setups';
 import { menuTaken, settingsItems } from '../ui/siteMenu';
+import { startTour, tourLink } from '../ui/tour';
 import { CanvasEngine, type EngineCallbacks } from './engine';
 import { EditorController } from './controller';
 import { EventDialog, ExportFlow } from './ExportFlow';
@@ -234,6 +235,11 @@ function EditorView({ diagram, room, image: initialImage, user, check, onCreated
     setNavigationGuard(null);
     go();
   }, [store, ctl, doSave, uploadThumb]);
+  useEffect(() => {
+    if (!engineReady) return;
+    const me = (tourLink.editor = { store, engine: engineReady, leave });
+    return () => { if (tourLink.editor === me) tourLink.editor = null; };
+  }, [store, engineReady, leave]);
   /** Back to the list this room was picked from: the G rooms, the outdoor spaces, My Diagrams… */
   const goBack = () => leave(() => leaveTo(roomList(store.room.locationId, !store.diagramId)));
   const goHome = () => leave(() => navigate('/'));
@@ -562,7 +568,7 @@ function EditorView({ diagram, room, image: initialImage, user, check, onCreated
           {phone && normal && <PhoneSeats store={s} />}
           {phone && normal && (
             <div className="phone-undo">
-              <button aria-label="Undo" disabled={!s.canUndo} onClick={() => s.undo()}><Icon name="undo" size={22} /></button>
+              <button data-tour="undo" aria-label="Undo" disabled={!s.canUndo} onClick={() => s.undo()}><Icon name="undo" size={22} /></button>
               <button aria-label="Redo" disabled={!s.canRedo} onClick={() => s.redo()}><Icon name="redo" size={22} /></button>
             </div>
           )}
@@ -574,7 +580,7 @@ function EditorView({ diagram, room, image: initialImage, user, check, onCreated
         <nav className="dock" aria-label="Tools">
           {normal ? <>
             <DockBtn main icon="plus" text="Add" onClick={() => setDrawer('add')} />
-            <DockBtn icon="fill" text="Fill area" active={s.tool === 'fill'} onClick={() => (s.tool === 'fill' ? s.setTool('select') : ctl.fillArea())} />
+            <DockBtn icon="fill" tour="fill" text="Fill area" active={s.tool === 'fill'} onClick={() => (s.tool === 'fill' ? s.setTool('select') : ctl.fillArea())} />
             <DockBtn icon="measure" text="Measure" active={s.tool === 'measure'} onClick={() => s.setTool(s.tool === 'measure' ? 'select' : 'measure')} />
             <DockBtn icon="calendar" text="Event" onClick={() => setEventOpen(true)} />
             <DockBtn icon="fit" text="Whole room" onClick={() => eng?.smoothFit()} />
@@ -584,6 +590,7 @@ function EditorView({ diagram, room, image: initialImage, user, check, onCreated
       <footer className="bottombar">
         <UsageSummary store={s} />
         <span className="bb-zoom">{zoom}%</span>
+        <button className="bb-report hide-sm" onClick={startTour}><Icon name="help" size={14} /> Tutorial</button>
         <button className="bb-report hide-sm" onClick={() => openReport({ locationId: room.locationId })}><Icon name="flag" size={14} /> Report a problem</button>
         <SaveStatus blank={!s.diagramId} state={s.saveState} onRetry={() => doSave(true)} />
       </footer>
@@ -608,8 +615,8 @@ function FillHint({ store }: { store: EditorStore }) {
   return <div className="mode-banner">Drag a box on the floor to fill it · <button className="link" onClick={() => store.setTool('select')}>Cancel</button></div>;
 }
 
-function DockBtn({ icon, text, active, main, onClick }: { icon: IconName; text: string; active?: boolean; main?: boolean; onClick: () => void }) {
-  return <button className={`${main ? 'main' : ''} ${active ? 'on' : ''}`} aria-pressed={active} onClick={onClick}><i><Icon name={icon} size={22} /></i><span>{text}</span></button>;
+function DockBtn({ icon, text, active, main, tour, onClick }: { tour?: string; icon: IconName; text: string; active?: boolean; main?: boolean; onClick: () => void }) {
+  return <button data-tour={tour} className={`${main ? 'main' : ''} ${active ? 'on' : ''}`} aria-pressed={active} onClick={onClick}><i><Icon name={icon} size={22} /></i><span>{text}</span></button>;
 }
 
 /** Under the name on phones: is it saved, and which room is this. */
@@ -627,7 +634,7 @@ function PhoneSeats({ store }: { store: EditorStore }) {
 
 function ToolBtn({ icon, text, label, onClick, active, disabled, className = '' }: { icon: IconName; text: string; label: string; onClick: () => void; active?: boolean; disabled?: boolean; className?: string }) {
   return (
-    <button className={`tb-btn tb-tool ${active ? 'active' : ''} ${className}`} onClick={onClick} disabled={disabled} title={label} aria-label={label} aria-pressed={active}>
+    <button data-tour={icon} className={`tb-btn tb-tool ${active ? 'active' : ''} ${className}`} onClick={onClick} disabled={disabled} title={label} aria-label={label} aria-pressed={active}>
       <Icon name={icon} /><span className="tb-word">{text}</span>
     </button>
   );

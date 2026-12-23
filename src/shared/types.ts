@@ -32,6 +32,8 @@ export interface User {
   email: string;
   name: string;
   role: Role;
+  /** When they finished or skipped the tutorial. */
+  tourAt?: number | null;
 }
 
 /** 'half' = half-round kid's table: flat side (with a notch) on the right, curve on the left. */
